@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { clock, request } from "./api";
 import { EqualiserPanel } from "./EqualiserPanel";
+import { LyricsPanel } from "./LyricsPanel";
 import { player, usePlayer } from "./player";
 import { Turntable } from "./Turntable";
 import { Cover, IconButton, Quality, Seek, Volume, accent } from "./ui";
@@ -45,7 +46,7 @@ export function PlayerBar({ onOpen }: { onOpen: () => void }) {
 
 export function NowPlaying({ desktop, onClose }: { desktop: boolean; onClose: () => void }) {
   const { queue, index, playing, volume, error, outputRate } = usePlayer();
-  const [tab, setTab] = useState<"equaliser" | "queue">("equaliser");
+  const [tab, setTab] = useState<"equaliser" | "lyrics" | "queue">("equaliser");
   const [full, setFull] = useState(false);
   const fullRef = useRef(false);
   const root = useRef<HTMLDivElement>(null);
@@ -101,9 +102,10 @@ export function NowPlaying({ desktop, onClose }: { desktop: boolean; onClose: ()
           <div className="now-panel">
             <div className="segmented" role="group" aria-label="Panel">
               <button aria-pressed={tab === "equaliser"} onClick={() => setTab("equaliser")}>Equaliser</button>
+              <button aria-pressed={tab === "lyrics"} onClick={() => setTab("lyrics")}>Lyrics</button>
               <button aria-pressed={tab === "queue"} onClick={() => setTab("queue")}>Up next</button>
             </div>
-            {tab === "equaliser" ? <EqualiserPanel /> : (
+            {tab === "equaliser" ? <EqualiserPanel /> : tab === "lyrics" ? <LyricsPanel track={track} /> : (
               <ol className="queue">
                 {queue.slice(index + 1, index + 51).map((t, i) => (
                   <li key={`${t.id}-${i}`}>

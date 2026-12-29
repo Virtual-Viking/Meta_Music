@@ -65,6 +65,14 @@ def embedded_art(path: Path) -> bytes | None:
     return Picture(base64.b64decode(blocks[0])).data if blocks else None
 
 
+def art_size(data: bytes | None) -> int:
+    """The shorter side in pixels, or 0 without readable artwork."""
+    try:
+        return min(Image.open(io.BytesIO(data)).size) if data else 0
+    except (OSError, ValueError):
+        return 0
+
+
 def main_colour(art: bytes | None) -> str | None:
     """The most prominent colourful tone in the artwork, as #rrggbb."""
     if not art:
@@ -164,7 +172,7 @@ class Library:
             "albumartist": found.get("albumartist") or found.get("artist") or "Unknown Artist",
             "date": found.get("date"), "track": found.get("track"), "disc": found.get("disc"),
             "genre": found.get("genre"), "duration": info["duration"],
-            "has_art": bool(art), "colour": main_colour(art), "added": time.time(),
+            "mb_album": tags.album_id(path), "art_size": art_size(art), "has_art": bool(art), "colour": main_colour(art), "added": time.time(),
             **audio_details(path),
         }
         updates = ", ".join(f"{k} = excluded.{k}" for k in values if k not in ("path", "added"))
@@ -186,6 +194,10 @@ class Library:
     def _track(self, track_id: int) -> dict | None:
         rows = self.db.query("SELECT * FROM tracks WHERE id = ?", (track_id,))
         return rows[0] if rows and Path(rows[0]["path"]).is_file() else None
+
+    def path(self, track_id: int) -> Path | None:
+        track = self._track(track_id)
+        return Path(track["path"]) if track else None
 
     def cover(self, track_id: int, size: int) -> Path | None:
         """A resized JPEG of the embedded artwork, made once and kept."""

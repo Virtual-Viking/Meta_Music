@@ -148,6 +148,9 @@ class Catalog:
             self._recordings[recording_id] = found
         return self._recordings[recording_id]
 
+    def release(self, release_id: str) -> dict | None:
+        return self._mb(f"release/{release_id}", inc="recordings artist-credits")
+
     def search(self, title: str, artist: str | None) -> list[dict]:
         def quoted(text: str) -> str:
             return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -163,11 +166,12 @@ class Catalog:
         for kind, id_ in (("release", release_id), ("release-group", group_id)):
             if not id_:
                 continue
-            try:
-                response = self._send("GET", f"https://coverartarchive.org/{kind}/{id_}/front-500")
-            except TemporaryError:
-                continue  # missing artwork should never block an export
-            mime = response.headers.get("content-type", "").split(";")[0]
-            if response.status_code == 200 and mime in ("image/jpeg", "image/png"):
-                return response.content, mime
+            for size in (1200, 500):
+                try:
+                    response = self._send("GET", f"https://coverartarchive.org/{kind}/{id_}/front-{size}")
+                except TemporaryError:
+                    continue  # missing artwork should never block an export
+                mime = response.headers.get("content-type", "").split(";")[0]
+                if response.status_code == 200 and mime in ("image/jpeg", "image/png"):
+                    return response.content, mime
         return None

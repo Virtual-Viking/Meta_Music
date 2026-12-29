@@ -15,8 +15,12 @@ from pydantic import BaseModel, Field
 
 from . import __version__, exporter, identify
 from .catalog import Catalog, TemporaryError
+from .checkup import Checkup
+from .collection import Collection
 from .db import DEFAULT_SETTINGS, Database, data_dir
 from .library import Library
+from .lyrics import Lyrics
+from .share import Share
 from .worker import Worker
 from .youtube import OfflineError, SignInError, YouTubeMusic
 
@@ -63,6 +67,15 @@ class Mark(BaseModel):
     mark: Literal["offline", "missing"] | None
 
 
+class Hide(BaseModel):
+    key: str = Field(min_length=1, max_length=1000)
+    hidden: bool
+
+
+class Switch(BaseModel):
+    enabled: bool
+
+
 def _check_folders(inbox: str, export: str) -> None:
     for label, value in (("Inbox", inbox), ("Export", export)):
         if value and not Path(value).is_absolute():
@@ -81,12 +94,16 @@ def _check_folders(inbox: str, export: str) -> None:
 
 
 def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = True,
-               cache: Path | None = None, youtube_client=None) -> FastAPI:
+               cache: Path | None = None, youtube_client=None, lyrics_transport=None) -> FastAPI:
     """shell is the desktop window, when there is one."""
     cache = cache or data_dir() / "cache"
     library = Library(db, cache)
     youtube = YouTubeMusic(db, library, cache.parent, shell,
                            **({"client": youtube_client} if youtube_client else {}))
+    collection = Collection(db, library, catalog, youtube)
+    share = Share(db, library)
+    checkup = Checkup(db, library, catalog)
+    lyrics = Lyrics(db, lyrics_transport)
     worker = Worker(db, catalog, on_export=library.refresh_soon)
 
     @asynccontextmanager
@@ -95,16 +112,24 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
             worker.start()
             youtube.start()
             library.start()
+            collection.start()
+            share.start_if_enabled()
         yield
         worker.stop()
         library.stop()
         youtube.stop()
+        collection.stop()
+        share.stop()
+        checkup.stop()
+        lyrics.close()
         catalog.close()
 
     app = FastAPI(title="Meta Music", version=__version__, lifespan=lifespan)
     app.state.worker = worker
     app.state.library = library
     app.state.youtube = youtube
+    app.state.collection = collection
+    app.state.checkup = checkup
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -288,6 +313,45 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
             raise HTTPException(404, "This track could not be opened")
         return FileResponse(found[0], media_type=found[1], headers={"Cache-Control": "no-cache"})
 
+    @app.get("/api/library/{track_id}/lyrics")
+    def track_lyrics(track_id: int):
+        try:
+            found = lyrics.get(track_id)
+        except TemporaryError as exc:
+            raise HTTPException(503, f"{exc}. Try again in a moment.") from exc
+        if found is None:
+            raise HTTPException(404, "That track is no longer in the library")
+        return found
+
+    @app.post("/api/library/{track_id}/reveal")
+    def reveal(track_id: int):
+        path = library.path(track_id)
+        if shell is None or not path:
+            raise HTTPException(404, "This file can't be shown")
+        shell.reveal(path)
+        return {"ok": True}
+
+    @app.get("/api/checkup")
+    def get_checkup():
+        return checkup.report()
+
+    @app.post("/api/checkup/artwork")
+    def improve_artwork():
+        checkup.improve_artwork()
+        return {"ok": True}
+
+    @app.get("/api/autostart")
+    def get_autostart():
+        available = shell is not None and shell.can_autostart
+        return {"available": available, "enabled": available and shell.autostart}
+
+    @app.post("/api/autostart")
+    def set_autostart(body: Switch):
+        if shell is None or not shell.can_autostart:
+            raise HTTPException(404, "Only available in the Windows app")
+        shell.set_autostart(body.enabled)
+        return {"ok": True}
+
     @app.get("/api/youtube")
     def youtube_status():
         return youtube.status()
@@ -328,6 +392,46 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
         if not youtube.mark(video_id, body.mark):
             raise HTTPException(404, "That track is no longer in the list")
         return {"ok": True}
+
+    @app.get("/api/collection/buy")
+    def buy_list():
+        return collection.buy_list()
+
+    @app.post("/api/collection/buy/hide")
+    def buy_hide(body: Hide):
+        collection.hide(body.key, body.hidden)
+        return {"ok": True}
+
+    @app.get("/api/collection/albums")
+    def albums():
+        return collection.albums()
+
+    @app.get("/api/collection/playlists")
+    def playlists():
+        return {"playlists": collection.playlists(), "files": db.settings()["playlist_files"]}
+
+    @app.post("/api/collection/playlists/files")
+    def playlist_files(body: Switch):
+        db.save_settings({"playlist_files": body.enabled})
+        try:
+            collection.write_playlists()
+        except OSError as exc:
+            raise HTTPException(409, f"Could not write the playlist files: {exc.strerror}") from exc
+        return {"ok": True}
+
+    @app.get("/api/share")
+    def share_status():
+        return share.status()
+
+    @app.post("/api/share")
+    def share_switch(body: Switch):
+        share.set_enabled(body.enabled)
+        return share.status()
+
+    @app.post("/api/share/code")
+    def share_code():
+        share.change_code()
+        return share.status()
 
     @app.post("/api/window/{action}")
     def window(action: str):

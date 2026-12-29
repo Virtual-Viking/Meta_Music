@@ -100,6 +100,20 @@ CREATE TABLE IF NOT EXISTS yt_plays (
     day TEXT NOT NULL,
     PRIMARY KEY (video_id, day)
 );
+CREATE TABLE IF NOT EXISTS lyrics (
+    key TEXT PRIMARY KEY,
+    found INTEGER NOT NULL,
+    synced TEXT,
+    plain TEXT,
+    instrumental INTEGER NOT NULL,
+    fetched REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS buy_hidden (key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS releases (
+    id TEXT PRIMARY KEY,
+    tracks TEXT NOT NULL,
+    fetched REAL NOT NULL
+);
 """
 
 JSON_COLUMNS = {"info", "candidates", "chosen", "before", "after", "artists"}
@@ -117,6 +131,9 @@ DEFAULT_SETTINGS = {
     "cover_art": True,
     "scan_interval": 10,
     "paused": False,
+    "playlist_files": False,
+    "share_enabled": False,
+    "share_code": "",
     "volume": 0.8,
     "equaliser": {"enabled": False, "preset": "Flat", "gains": [0] * 10},
 }
@@ -153,6 +170,15 @@ class Database:
         with self._lock, self._conn:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
+            self._upgrade()
+
+    def _upgrade(self) -> None:
+        """Add columns that databases from earlier versions do not have."""
+        have = {r["name"] for r in self._conn.execute("PRAGMA table_info(tracks)")}
+        for name, kind in (("mb_album", "TEXT"), ("art_size", "INTEGER")):
+            if name not in have:
+                self._conn.execute(f"ALTER TABLE tracks ADD COLUMN {name} {kind}")
+                self._conn.execute("UPDATE tracks SET size = -1")  # read every file again
 
     def close(self) -> None:
         with self._lock:

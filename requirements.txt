@@ -5,6 +5,7 @@ mutagen>=1.47
 pillow>=11
 pywebview>=6
 ytmusicapi>=1.12
+segno>=1.6
 pystray>=0.19
 pyinstaller>=6.10
 pytest>=8

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from types import SimpleNamespace
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -145,7 +146,8 @@ def env(tmp_path):
         yield type("Env", (), dict(
             services=services, db=db, inbox=inbox, export=export, client=client,
             worker=app.state.worker, library=app.state.library,
-            youtube=app.state.youtube, fake_youtube=youtube))
+            youtube=app.state.youtube, fake_youtube=youtube,
+            collection=app.state.collection, checkup=app.state.checkup))
     db.close()
 
 
@@ -465,6 +467,11 @@ def test_sign_in_text_without_session_is_refused(env):
     ("Kesariya (From \"Brahmastra\")", ["Pritam", "Arijit Singh"], 268, "offline"),
     ("Save Your Tears (Remix) (feat. Ariana Grande)", ["The Weeknd"], 191, "offline"),
     ("Save Your Tears", ["The Weeknd"], 215, "possible"),
+    ("Save Your Tears ((Remix) Bonus Track)", ["The Weeknd", "Ariana Grande"], 192, "offline"),
+    ("Courtesy Call", ["Thousand Foot Krutch"], 237, "possible"),
+    ("Courtesy Call (Reignited)", ["Thousand Foot Krutch"], 234, "offline"),
+    ("Blinding Lights (Live from Wembley)", ["The Weeknd"], 201, "possible"),
+    ("Blinding Lights (2020 Remaster)", ["The Weeknd"], 201, "offline"),
     ("\u0924\u0941\u092e \u0939\u0940 \u0939\u094b", ["Arijit Singh"], 262, "offline"),
 ])
 def test_local_comparison(title, artists, seconds, expected):
@@ -473,7 +480,8 @@ def test_local_comparison(title, artists, seconds, expected):
     index = LocalIndex([
         local(1, "Blinding Lights", "The Weeknd", 200.1), local(2, "Kesariya", "Pritam, Arijit Singh & Amitabh Bhattacharya", 268.4),
         local(3, "Save Your Tears (remix)", "The Weeknd & Ariana Grande", 191.0),
-        local(4, "\u0924\u0941\u092e \u0939\u0940 \u0939\u094b", "Arijit Singh", 262.0)])
+        local(4, "\u0924\u0941\u092e \u0939\u0940 \u0939\u094b", "Arijit Singh", 262.0),
+        local(5, "Courtesy Call (Reignited)", "Thousand Foot Krutch & Ron Wood feat. SVRCINA", 234.0)])
     assert index.find({"title": title, "artists": artists, "duration": seconds})[0] == expected
 
 
@@ -533,3 +541,201 @@ def test_expired_session_and_disconnect(env):
     env.client.post("/api/youtube/disconnect")
     status = env.client.get("/api/youtube").json()
     assert not status["connected"] and status["sizes"]["library"] == 0 and not env.youtube._file.exists()
+
+
+def test_buy_list_ranks_and_merges(env):
+    env.fake_youtube.library += [yt("vid", "Someone - Not Owned (Official Video)", "SomeoneVEVO", 205), yt("rare", "Rarely Heard", "Else", 100)]
+    connect(env)
+    buy = lambda: env.client.get("/api/collection/buy").json()
+    items = buy()["items"]
+    assert [i["title"] for i in items].count("Not Owned") == 1 and "vid" not in [i["video_id"] for i in items]
+    assert items[0]["title"] in ("Not Owned", "Blue Harbour") and items[-1]["title"] in ("Rarely Heard", "Blue Harbour (Live)")
+    key = next(i["key"] for i in items if i["title"] == "Not Owned")
+    env.client.post("/api/collection/buy/hide", json={"key": key, "hidden": True})
+    assert key not in [i["key"] for i in buy()["items"]] and key in [i["key"] for i in buy()["hidden"]]
+    env.client.post("/api/youtube/tracks/rare/mark", json={"mark": "offline"})
+    assert "Rarely Heard" not in [i["title"] for i in buy()["items"]]
+
+
+def test_album_completion(env, monkeypatch):
+    make_audio(env.inbox / "x.mp3")
+    scan(env)
+    env.worker.step()
+    env.library.scan()
+    (track,) = env.library.tracks()
+    assert track["mb_album"]
+    listing = {"media": [{"position": 1, "tracks": [
+        {"position": 1, "title": track["title"], "length": 21000, "recording": {}},
+        {"position": 2, "title": "Second Song", "length": 90000, "recording": {}}]},
+        {"position": 2, "format": "DVD-Video", "tracks": [{"position": 1, "title": "Film", "recording": {}}]}]}
+    monkeypatch.setattr(env.collection.catalog, "release", lambda id_: listing)
+    env.collection.fetch_albums()
+    (album,) = env.client.get("/api/collection/albums").json()["albums"]
+    assert album["total"] == 2 and [t["title"] for t in album["missing"]] == ["Second Song"]
+
+
+def test_playlist_files(env):
+    make_audio(env.inbox / "x.mp3")
+    scan(env)
+    env.worker.step()
+    env.library.scan()
+    env.fake_youtube.playlists["PL2"] = ("Mine: best?", [yt("lib1", "Blue Harbour", "The Testers", 21)])
+    connect(env)
+    lists = env.client.get("/api/collection/playlists").json()["playlists"]
+    assert [(p["title"], p["total"], len(p["tracks"])) for p in lists] == [("Road trip", 1, 0), ("Mine: best?", 1, 1)]
+    folder = Path(env.db.settings()["export"]) / "Playlists"
+    folder.mkdir()
+    (folder / "Mine_ best_.m3u8").write_text("the user's own")
+    env.client.post("/api/collection/playlists/files", json={"enabled": True})
+    made = folder / "Mine_ best_ (2).m3u8"
+    line = made.read_text(encoding="utf-8").splitlines()[2]
+    assert (folder / line).resolve().is_file()
+    env.client.post("/api/collection/playlists/files", json={"enabled": False})
+    assert not made.exists() and (folder / "Mine_ best_.m3u8").read_text() == "the user's own"
+
+
+def test_old_database_is_upgraded(tmp_path):
+    import sqlite3
+    from metamusic import db as storage
+    conn = sqlite3.connect(tmp_path / "old.db")
+    conn.executescript(storage.SCHEMA)
+    conn.execute("INSERT INTO tracks (path, size, mtime, title, artist, albumartist, duration, codec, has_art, added) "
+                 "VALUES ('a', 5, 1, 't', 'a', 'a', 1, 'MP3', 0, 0)")
+    conn.commit()
+    conn.close()
+    upgraded = storage.Database(tmp_path / "old.db")
+    assert upgraded.query("SELECT size, mb_album FROM tracks") == [{"size": -1, "mb_album": None}]
+    upgraded.close()
+
+
+@pytest.fixture
+def shared(env):
+    from metamusic.share import create_share_app
+    make_audio(env.inbox / "x.mp3")
+    scan(env)
+    env.worker.step()
+    env.library.scan()
+    env.db.save_settings({"share_code": "abcde23456"})
+    client = TestClient(create_share_app(env.db, env.library), client=("192.168.1.20", 5000), base_url="http://192.168.1.5:47366")
+    return SimpleNamespace(client=client, env=env, id=env.library.tracks()[0]["id"], dav={"auth": ("any", "abcde23456")})
+
+
+def test_sharing_needs_the_code_and_home_network(shared):
+    from metamusic.share import create_share_app
+    c = shared.client
+    for path in ("/tracks", f"/download/{shared.id}", f"/play/{shared.id}", f"/cover/{shared.id}", f"/zip?ids={shared.id}", "/dav/", "/dav"):
+        assert c.get(path).status_code == 401, path
+    assert c.put("/upload?name=a.mp3", content=b"x").status_code == 401
+    assert c.request("PROPFIND", "/dav/", auth=("any", "wrong")).status_code == 401
+    assert 'data-state="wrong"' in c.get("/?code=wrong").text and c.get("/tracks").status_code == 401
+    assert 'data-state="in"' in c.get("/?code=ABCDE23456").text and c.get("/tracks").status_code == 200
+    shared.env.db.save_settings({"share_code": "zzzzz99999"})
+    assert c.get("/tracks").status_code == 401
+    outside = TestClient(create_share_app(shared.env.db, shared.env.library), client=("8.8.8.8", 5000))
+    assert outside.get("/?code=zzzzz99999").status_code == 403
+
+
+def test_sharing_downloads_and_uploads(shared):
+    import io
+    import zipfile
+    c = shared.client
+    c.get("/?code=abcde23456")
+    original = shared.env.library.path(shared.id)
+    assert c.get(f"/download/{shared.id}").content == original.read_bytes()
+    assert c.get(f"/play/{shared.id}", headers={"Range": "bytes=0-9"}).status_code == 206
+    archive = zipfile.ZipFile(io.BytesIO(c.get(f"/zip?ids={shared.id},{shared.id}&name=A/B").content))
+    assert archive.testzip() is None and len(archive.namelist()) == 2
+    for _ in range(2):
+        assert c.put("/upload", params={"name": "../../evil.mp3"}, content=b"music").status_code == 200
+    folder = shared.env.inbox / "From phone"
+    assert sorted(p.name for p in folder.iterdir()) == ["evil (2).mp3", "evil.mp3"]
+    assert c.put("/upload?name=virus.exe", content=b"x").status_code == 415
+
+
+def test_webdav(shared):
+    c, auth = shared.client, shared.dav
+    top = c.request("PROPFIND", "/dav/", headers={"Depth": "1"}, **auth)
+    assert top.status_code == 207 and "/dav/Library/" in top.text and "/dav/Inbox/" in top.text
+    original = shared.env.library.path(shared.id)
+    root = Path(shared.env.db.settings()["export"])
+    from urllib.parse import quote
+    address = "/dav/Library/" + quote(original.relative_to(root).as_posix())
+    assert c.get(address, **auth).content == original.read_bytes()
+    assert quote(original.name) in c.request("PROPFIND", address.rsplit("/", 1)[0], **auth).text
+    for bad in ("/dav/Library/../metamusic.db", "/dav/Library/%2e%2e/%2e%2e/x", "/dav/Library/..%5c..%5cx", "/dav/Library/C:%5cWindows%5cwin.ini", "/dav/Other/x"):
+        assert c.get(bad, **auth).status_code in (401, 404), bad
+    assert c.put(address, content=b"x", **auth).status_code == 403
+    assert c.request("DELETE", address, **auth).status_code == 403 and original.is_file()
+    assert c.request("MKCOL", "/dav/Inbox/New", **auth).status_code == 201
+    assert c.put("/dav/Inbox/New/100%25%20%231.mp3", content=b"music", **auth).status_code == 201
+    assert (shared.env.inbox / "New" / "100% #1.mp3").read_bytes() == b"music"
+
+
+def test_sharing_switch(env, monkeypatch):
+    import httpx
+    from metamusic import share
+    monkeypatch.setattr(share, "addresses", lambda: ["127.0.0.1"])
+    sharing = share.Share(env.db, env.library, port=47399, host="127.0.0.1")
+    sharing.set_enabled(True)
+    try:
+        status = sharing.status()
+        assert status["running"] and len(status["code"]) == 10 and status["qr"].startswith("data:image/svg")
+        assert httpx.get(f"{status['links'][0]}/tracks").status_code == 401
+        blocked = share.Share(env.db, env.library, port=47399, host="127.0.0.1")
+        blocked.set_enabled(True)
+        assert "47399" in blocked.error
+    finally:
+        sharing.set_enabled(False)
+    assert not sharing.running
+
+
+def test_lyrics(env):
+    import httpx
+    from metamusic.lyrics import Lyrics, parse
+    assert parse("[00:01.50][00:10.00]Again\n[00:05.00]Once\n[ar:Someone]") == [
+        {"time": 1.5, "text": "Again"}, {"time": 5.0, "text": "Once"}, {"time": 10.0, "text": "Again"}]
+    env.db.execute("INSERT INTO tracks (path, size, mtime, title, artist, albumartist, duration, codec, has_art, added) "
+                   "VALUES ('a', 5, 1, 'Song', 'One featuring Two', 'One', 100, 'MP3', 0, 0)")
+    calls = []
+
+    def reply(request):
+        calls.append(request.url)
+        if request.url.path == "/api/get":
+            return httpx.Response(404)
+        assert request.url.params["artist_name"] == "One"
+        return httpx.Response(200, json=[
+            {"trackName": "Song (Live)", "duration": 100, "syncedLyrics": "[00:01.00]Wrong"},
+            {"trackName": "Song", "duration": 180, "syncedLyrics": "[00:01.00]Wrong"},
+            {"trackName": "Song", "duration": 101, "syncedLyrics": "[00:01.00]Right"}])
+    service = Lyrics(env.db, httpx.MockTransport(reply))
+    assert service.get(1)["lines"] == [{"time": 1.0, "text": "Right"}]
+    service.get(1)
+    assert len(calls) == 2 and service.get(99) is None
+
+
+def test_checkup_and_artwork(env, monkeypatch):
+    import io
+    from PIL import Image
+
+    def picture(size):
+        out = io.BytesIO()
+        Image.new("RGB", (size, size), "#884422").save(out, "JPEG")
+        return out.getvalue(), "image/jpeg"
+    make_audio(env.inbox / "x.mp3")
+    make_audio(env.inbox / "y.mp3")
+    scan(env)
+    while env.worker.step():
+        pass
+    env.library.scan()
+    first, second = (env.library.path(t["id"]) for t in env.library.tracks())
+    for path in (first, second):
+        tags.write(path, {}, [], picture(300))
+    env.library.scan()
+    report = env.checkup.report()
+    assert len(report["repeats"]) == 1 and len(report["repeats"][0]) == 2 and len(report["small_art"]) == 2
+    before = tags.read(first)["tags"]
+    monkeypatch.setattr(env.checkup.catalog, "cover", lambda album, group: picture(1200))
+    env.checkup._improve(report["small_art"])
+    env.library.scan()
+    assert env.checkup.report()["small_art"] == [] and env.checkup.result == "Improved 2 of 2."
+    assert tags.read(first)["tags"] == before and not list(first.parent.glob(".metamusic-*"))

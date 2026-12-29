@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en" data-state="{{state}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1e25">
+<title>Meta Music</title>
+<style>
+:root { color-scheme: dark; --muted: #b3b8c4; --accent: #f2b84b; --line: rgb(255 255 255 / .12); font: 16px/1.45 system-ui, sans-serif; color: #f3f4f7; background: #1b1e25; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 16px 16px 120px; max-width: 760px; margin-inline: auto; }
+h1 { font-size: 24px; margin: 4px 0 14px; } h2 { font-size: 17px; margin: 0; } p { margin: 0; }
+button, .button { font: inherit; color: inherit; background: rgb(255 255 255 / .11); border: 0; border-radius: 20px; padding: 9px 16px; text-decoration: none; display: inline-block; cursor: pointer; }
+.primary { background: var(--accent); color: #15171c; font-weight: 600; }
+input[type=search], input[type=text] { font: inherit; color: inherit; width: 100%; padding: 11px 16px; border-radius: 22px; border: 1px solid var(--line); background: rgb(0 0 0 / .26); }
+.muted, small { color: var(--muted); } small { font-size: 14px; }
+.top { display: flex; gap: 10px; margin-bottom: 18px; }
+.album { border-top: 1px solid var(--line); padding: 14px 0; }
+.head { display: flex; gap: 14px; align-items: center; }
+.head img, .blank { width: 64px; height: 64px; border-radius: 9px; object-fit: cover; flex: none; background: #39404d; }
+.grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+ul { list-style: none; margin: 8px 0 0; padding: 0; }
+li { display: flex; align-items: center; gap: 8px; }
+li button { flex: 1; min-width: 0; text-align: left; background: none; border-radius: 10px; padding: 9px 6px; }
+li button small { display: block; } li.on button { color: var(--accent); }
+li a { padding: 8px 13px; font-size: 14px; }
+#uploads { margin-bottom: 14px; } #uploads p { padding: 4px 0; } .bad { color: #ff9d93; } .good { color: #8fdcae; }
+#bar { position: fixed; inset: auto 0 0; padding: 10px 16px calc(12px + env(safe-area-inset-bottom)); background: #262a33; border-top: 1px solid var(--line); }
+#bar audio { width: 100%; height: 40px; margin-top: 6px; } #bar p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+form { display: grid; gap: 12px; max-width: 340px; margin: 18vh auto 0; }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<form id="sign-in" hidden>
+  <h1>Meta Music</h1>
+  <p id="wrong" class="bad" hidden>That code is not right.</p>
+  <label>Access code, shown in the app on your PC
+    <input type="text" name="code" required autocapitalize="none" autocomplete="off" spellcheck="false"></label>
+  <button class="primary">Open library</button>
+</form>
+<main hidden>
+  <h1>Meta Music</h1>
+  <div class="top">
+    <input type="search" id="search" placeholder="Search" aria-label="Search">
+    <button id="send">Send&nbsp;music</button>
+    <input type="file" id="files" multiple hidden accept="audio/*,.flac,.m4a,.ogg,.opus,.aif,.aiff">
+  </div>
+  <div id="uploads" role="status"></div>
+  <div id="albums"><p class="muted">Loading…</p></div>
+</main>
+<div id="bar" hidden><p id="now"></p><audio id="audio" controls></audio></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+const state = document.documentElement.dataset.state;
+let tracks = [], queue = [], place = 0;
+
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+function play(list, i) {
+  queue = list; place = i;
+  const t = queue[i];
+  if (!t) return;
+  $("bar").hidden = false;
+  $("now").textContent = `${t.title} – ${t.artist}`;
+  $("audio").src = `/play/${t.id}`;
+  $("audio").play().catch(() => {});
+  document.querySelectorAll("li").forEach((li) => li.classList.toggle("on", li.dataset.id === String(t.id)));
+}
+$("audio").addEventListener("ended", () => play(queue, place + 1));
+
+function show() {
+  const words = $("search").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = tracks.filter((t) => words.every((w) => `${t.title} ${t.artist} ${t.album ?? ""} ${t.albumartist}`.toLowerCase().includes(w)));
+  const albums = new Map();
+  for (const t of found) {
+    const key = t.album ? `${t.albumartist}\n${t.album}` : `single ${t.id}`;
+    albums.set(key, [...(albums.get(key) ?? []), t]);
+  }
+  $("albums").replaceChildren(...[...albums.values()].map((list) => {
+    const first = list[0], name = first.album ?? first.title;
+    const art = first.has_art ? el("img", { src: `/cover/${first.id}`, alt: "", loading: "lazy" }) : el("span", { className: "blank" });
+    const all = el("a", { className: "button", textContent: "Get all", href: `/zip?ids=${list.map((t) => t.id)}&name=${encodeURIComponent(name)}` });
+    return el("section", { className: "album" },
+      el("div", { className: "head" }, art,
+        el("div", { className: "grow" }, el("h2", { textContent: name }), el("small", { textContent: first.albumartist })),
+        ...(list.length > 1 ? [all] : [])),
+      el("ul", {}, ...list.map((t, i) => {
+        const li = el("li", {},
+          el("button", { onclick: () => play(list, i) }, t.title, el("small", { textContent: `${t.artist} · ${clock(t.duration)} · ${t.codec}` })),
+          el("a", { className: "button", textContent: "Get", href: `/download/${t.id}`, ariaLabel: `Download ${t.title}` }));
+        li.dataset.id = t.id;
+        return li;
+      })));
+  }));
+  if (!found.length) $("albums").replaceChildren(el("p", { className: "muted", textContent: tracks.length ? "Nothing matches." : "The library is empty." }));
+}
+
+const send = (file) => new Promise((done) => {
+  const line = el("p", { textContent: `${file.name}: waiting` });
+  $("uploads").append(line);
+  const request = new XMLHttpRequest();
+  const end = (text, kind) => { line.textContent = `${file.name}: ${text}`; line.className = kind; done(); };
+  request.open("PUT", `/upload?name=${encodeURIComponent(file.name)}`);
+  request.upload.onprogress = (e) => { if (e.lengthComputable) line.textContent = `${file.name}: ${Math.round((e.loaded / e.total) * 100)}%`; };
+  request.onload = () => {
+    if (request.status === 200) return end("sent, the PC will identify it", "good");
+    let why = "could not be sent";
+    try { why = JSON.parse(request.responseText).detail; } catch {}
+    end(why, "bad");
+  };
+  request.onerror = () => end("the connection was lost", "bad");
+  request.send(file);
+});
+$("send").onclick = () => $("files").click();
+$("files").onchange = async () => {
+  const files = [...$("files").files];
+  $("files").value = "";
+  $("uploads").replaceChildren();
+  for (const file of files) await send(file);
+};
+$("search").oninput = show;
+
+if (state === "in") {
+  document.querySelector("main").hidden = false;
+  fetch("/tracks").then((r) => { if (!r.ok) throw 0; return r.json(); }).then((list) => { tracks = list; show(); })
+    .catch(() => $("albums").replaceChildren(el("p", { className: "bad", textContent: "The library could not be loaded. Is the PC on?" })));
+} else {
+  $("sign-in").hidden = false;
+  $("wrong").hidden = state !== "wrong";
+}
+</script>
+</body>
+</html>

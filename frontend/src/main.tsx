@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { request, usePoll, type Settings, type Status } from "./api";
+import { CollectionPage } from "./CollectionPage";
 import { History } from "./History";
 import { Library } from "./Library";
 import { NowPlaying, PlayerBar } from "./NowPlaying";
@@ -8,10 +9,11 @@ import { Overview } from "./Overview";
 import { coverUrl, player, usePlayer, type Equaliser, type Track } from "./player";
 import { Review } from "./Review";
 import { SettingsPage } from "./SettingsPage";
+import { SharePage } from "./SharePage";
 import { YouTube } from "./YouTube";
 import "./styles.css";
 
-const PAGES = { library: "Library", youtube: "YouTube Music", inbox: "Inbox", review: "Review", history: "History", settings: "Settings" };
+const PAGES = { library: "Library", youtube: "YouTube Music", collection: "Collection", inbox: "Inbox", review: "Review", history: "History", share: "Share", settings: "Settings" };
 type Page = keyof typeof PAGES;
 
 const currentPage = (): Page => {
@@ -125,6 +127,8 @@ function App() {
           )}
           {page === "library" && <Library tracks={tracks} status={status} onCentre={setShelf} />}
           {page === "youtube" && <YouTube library={tracks} />}
+          {page === "collection" && <CollectionPage library={tracks} />}
+          {page === "share" && <SharePage />}
           {page === "inbox" && <Overview status={status} onScan={() => control("scan")} />}
           {page === "review" && <Review onChange={refresh} />}
           {page === "history" && <History />}

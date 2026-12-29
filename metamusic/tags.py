@@ -97,6 +97,20 @@ def read(path: Path) -> dict:
     }
 
 
+def album_id(path: Path) -> str | None:
+    """The MusicBrainz release this file was tagged from."""
+    audio = _open(path)
+    tags, (desc, key) = audio.tags or {}, MB_IDS["mb_album"]
+    if isinstance(audio, MP4):
+        value = tags.get(f"----:com.apple.iTunes:{desc}")
+        return bytes(value[0]).decode("ascii", "ignore") or None if value else None
+    if isinstance(tags, ID3):
+        frame = tags.get(f"TXXX:{desc}")
+        return str(frame.text[0]) or None if frame and frame.text else None
+    value = tags.get(key)
+    return str(value[0]) or None if value else None
+
+
 def write(path: Path, meta: dict, fields: list[str], cover: tuple[bytes, str] | None) -> None:
     """Write the enabled fields. Anything not provided keeps its existing value."""
     enabled = set(fields)

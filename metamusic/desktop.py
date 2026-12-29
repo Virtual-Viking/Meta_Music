@@ -2,8 +2,11 @@
 
 import ctypes
 import logging
+import subprocess
+import sys
 import threading
 import time
+import winreg
 from pathlib import Path
 
 import pystray
@@ -24,7 +27,44 @@ SIGN_IN = ("https://accounts.google.com/ServiceLogin?service=youtube"
 DWMWA_DARK_MODE, DWMWA_CAPTION_COLOUR = 20, 35
 
 
+RUN_KEY, RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "MetaMusic"
+
+
+def starts_with_windows() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            return winreg.QueryValueEx(key, RUN_NAME)[0] == _start_command()
+    except OSError:
+        return False
+
+
+def start_with_windows(enabled: bool) -> None:
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+        if enabled:
+            winreg.SetValueEx(key, RUN_NAME, 0, winreg.REG_SZ, _start_command())
+        else:
+            try:
+                winreg.DeleteValue(key, RUN_NAME)
+            except FileNotFoundError:
+                pass
+
+
+def _start_command() -> str:
+    return f'"{sys.executable}" --hidden'
+
+
 class Shell:
+    # Only the packaged app can be started by Windows on its own.
+    can_autostart = bool(getattr(sys, "frozen", False))
+    autostart = property(lambda self: starts_with_windows())
+
+    def set_autostart(self, enabled: bool) -> None:
+        start_with_windows(enabled)
+
+    def reveal(self, path: Path) -> None:
+        """Show a file in Windows Explorer."""
+        subprocess.Popen(f'explorer.exe /select,"{path}"')
+
     def __init__(self, db: Database):
         self._db = db
         self._window: webview.Window | None = None

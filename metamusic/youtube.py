@@ -100,6 +100,7 @@ class YouTubeMusic:
         self._full_due = 0.0
         self._history_due = 0.0
         self._rematch = True
+        self.on_match = lambda: None
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._lock = threading.Lock()  # one conversation with YouTube at a time
@@ -387,10 +388,12 @@ class YouTubeMusic:
         with self.db.batch() as conn:
             conn.executemany("UPDATE yt_tracks SET status = ?, local_id = ? WHERE video_id = ?", results)
         self.version += 1
+        self.on_match()
 
     def mark(self, video_id: str, mark: str | None) -> bool:
         cursor = self.db.execute("UPDATE yt_tracks SET mark = ? WHERE video_id = ?", (mark, video_id))
         self.version += 1
+        self.on_match()
         return cursor.rowcount == 1
 
     # reading

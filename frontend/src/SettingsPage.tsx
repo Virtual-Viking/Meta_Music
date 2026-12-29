@@ -12,9 +12,11 @@ export function SettingsPage({ desktop, onSaved }: { desktop: boolean; onSaved: 
   const [form, setForm] = useState<Settings | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [autostart, setAutostart] = useState({ available: false, enabled: false });
 
   useEffect(() => {
     request<Settings>("GET", "/settings").then(setForm, (e: Error) => setMessage({ ok: false, text: e.message }));
+    request<typeof autostart>("GET", "/autostart").then(setAutostart, () => undefined);
   }, []);
 
   if (!form) return <p className={message ? "banner bad" : "muted"}>{message?.text ?? "Loading…"}</p>;
@@ -41,6 +43,14 @@ export function SettingsPage({ desktop, onSaved }: { desktop: boolean; onSaved: 
   const browse = async (key: "inbox" | "export") => {
     const { result } = await request<{ result: string | null }>("POST", "/window/folder").catch(() => ({ result: null }));
     if (result) set(key, result);
+  };
+  const startWithWindows = async (enabled: boolean) => {
+    try {
+      await request("POST", "/autostart", { enabled });
+      setAutostart({ available: true, enabled });
+    } catch (e) {
+      setMessage({ ok: false, text: (e as Error).message });
+    }
   };
   const quit = () => request("POST", "/window/quit").catch(() => undefined);
 
@@ -103,6 +113,15 @@ export function SettingsPage({ desktop, onSaved }: { desktop: boolean; onSaved: 
           </label>
         </fieldset>
       </section>
+      {autostart.available && (
+        <section>
+          <h2>Windows</h2>
+          <label className="switch">
+            <input type="checkbox" checked={autostart.enabled} onChange={(e) => startWithWindows(e.target.checked)} />
+            Start with Windows, hidden in the tray
+          </label>
+        </section>
+      )}
       <div className="buttons">
         <button className="primary" disabled={saving}>{saving ? "Saving…" : "Save settings"}</button>
         {message && <span role="status" className={message.ok ? "good" : "error"}>{message.text}</span>}
