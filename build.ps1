@@ -1,4 +1,5 @@
-# Builds dist\MetaMusic\MetaMusic.exe
+# Builds dist\MetaMusic\MetaMusic.exe. Use -Out to build elsewhere while the app is running.
+param([string]$Out = "dist")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -13,13 +14,14 @@ try {
     if ($LASTEXITCODE) { throw "Interface build failed" }
 } finally { Pop-Location }
 
-.\.venv\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name MetaMusic `
+.\.venv\Scripts\pyinstaller.exe --noconfirm --clean --windowed --name MetaMusic --distpath $Out `
     --icon metamusic\assets\icon.ico `
     --add-data "frontend\dist;frontend\dist" `
     --add-data "metamusic\assets;metamusic\assets" `
     --collect-submodules uvicorn `
+    --collect-data ytmusicapi `
     --hidden-import pystray._win32 `
     --exclude-module tkinter --exclude-module pytest `
     --log-level WARN run.py
 if ($LASTEXITCODE) { throw "Packaging failed" }
-Write-Output "Built $PSScriptRoot\dist\MetaMusic\MetaMusic.exe"
+Write-Output "Built $Out\MetaMusic\MetaMusic.exe"

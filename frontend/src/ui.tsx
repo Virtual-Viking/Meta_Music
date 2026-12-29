@@ -45,7 +45,7 @@ export function Cover({ track, size, className = "" }: { track: Track; size: num
     loading="lazy" decoding="async" onError={() => setFailed(true)} />;
 }
 
-const tint = (text: string) => {
+export const tint = (text: string) => {
   let hash = 0;
   for (const c of text) hash = (hash * 31 + c.charCodeAt(0)) % 360;
   return `linear-gradient(145deg, hsl(${hash} 32% 42%), hsl(${(hash + 40) % 360} 38% 22%))`;

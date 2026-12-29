@@ -3,6 +3,7 @@
 import ctypes
 import logging
 import threading
+import time
 from pathlib import Path
 
 import pystray
@@ -10,12 +11,16 @@ import webview
 from PIL import Image
 
 from .db import Database
+from .youtube import KEY_COOKIE, SignInError
 
 log = logging.getLogger("metamusic")
 APP_ID = "VirtualViking.MetaMusic"
 ASSETS = Path(__file__).resolve().parent / "assets"
 SM_SHUTTINGDOWN = 0x2000
 SW_RESTORE = 9
+YOUTUBE = "https://music.youtube.com/"
+SIGN_IN = ("https://accounts.google.com/ServiceLogin?service=youtube"
+           "&continue=https%3A%2F%2Fmusic.youtube.com%2F")
 DWMWA_DARK_MODE, DWMWA_CAPTION_COLOUR = 20, 35
 
 
@@ -26,6 +31,8 @@ class Shell:
         self._tray: pystray.Icon | None = None
         self._quitting = False
         self._full = False
+        self._sign_in: webview.Window | None = None
+        self._sign_in_lock = threading.Lock()
 
     def run(self, url: str, storage: Path, hidden: bool = False) -> None:
         """Show the window. Returns when the user quits. Must run on the main thread."""
@@ -35,7 +42,7 @@ class Shell:
             "Meta Music", url, width=1320, height=860, min_size=(900, 620),
             background_color="#14161B", hidden=hidden)
         self._window.events.closing += self._on_closing
-        self._window.events.before_show += self._style_title_bar
+        self._window.events.before_show += lambda: self._style_title_bar(self._window)
         self._tray = pystray.Icon(
             "MetaMusic", Image.open(ASSETS / "icon.png"), "Meta Music", pystray.Menu(
                 pystray.MenuItem("Open Meta Music", lambda: self.show(), default=True),
@@ -53,11 +60,11 @@ class Shell:
     def _handle(self) -> int:
         return self._window.native.Handle.ToInt32()
 
-    def _style_title_bar(self) -> None:
+    def _style_title_bar(self, window: webview.Window) -> None:
         try:
             for attribute, value in ((DWMWA_DARK_MODE, 1), (DWMWA_CAPTION_COLOUR, 0x1B1614)):
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                    self._handle(), attribute, ctypes.byref(ctypes.c_int(value)), 4)
+                    window.native.Handle.ToInt32(), attribute, ctypes.byref(ctypes.c_int(value)), 4)
         except Exception:
             log.exception("Could not style the title bar")
 
@@ -96,6 +103,43 @@ class Shell:
         self._full = not self._full
         return self._full
 
+    def youtube_cookie(self, interactive: bool) -> str | None:
+        """Read the YouTube Music session from a Google sign-in window.
+
+        Without interactive, a hidden window reuses the last sign-in. None means that the
+        window was closed or no session was found.
+        """
+        with self._sign_in_lock:
+            closed = threading.Event()
+            window = webview.create_window(
+                "Connect YouTube Music", SIGN_IN if interactive else YOUTUBE, width=560, height=780,
+                background_color="#FFFFFF", hidden=not interactive)
+            window.events.closed += closed.set
+            window.events.before_show += lambda: self._style_title_bar(window)
+            self._sign_in = window
+            deadline = time.monotonic() + (900 if interactive else 25)
+            try:
+                while not closed.wait(1) and time.monotonic() < deadline:
+                    url = window.get_current_url() or ""
+                    if "accounts.google.com" in url and "/rejected" in url:
+                        raise SignInError(
+                            "Google does not allow signing in from this window. Use your browser instead, below.")
+                    if not url.startswith(YOUTUBE):
+                        continue
+                    pairs = {m.key: m.value for c in window.get_cookies() or [] for m in c.values()}
+                    if KEY_COOKIE in pairs:
+                        return "; ".join(f"{k}={v}" for k, v in pairs.items())
+                return None
+            finally:
+                self._sign_in = None
+                if not closed.is_set():
+                    window.destroy()
+
+    def clear_cookies(self) -> None:
+        self._window.clear_cookies()
+
     def quit(self) -> None:
         self._quitting = True
+        if self._sign_in:
+            self._sign_in.destroy()
         self._window.destroy()

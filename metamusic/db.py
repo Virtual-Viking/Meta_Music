@@ -5,6 +5,7 @@ import os
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
@@ -65,9 +66,43 @@ CREATE TABLE IF NOT EXISTS tracks (
     colour TEXT,
     added REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS yt_tracks (
+    video_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    artists TEXT NOT NULL,
+    album TEXT,
+    duration REAL,
+    thumbnail TEXT,
+    available INTEGER NOT NULL,
+    added REAL NOT NULL,
+    library_order INTEGER,
+    liked_order INTEGER,
+    recent_order INTEGER,
+    status TEXT NOT NULL DEFAULT 'missing',
+    local_id INTEGER,
+    mark TEXT
+);
+CREATE TABLE IF NOT EXISTS yt_playlists (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    position INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS yt_playlist_tracks (
+    playlist_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    video_id TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, position)
+);
+CREATE INDEX IF NOT EXISTS yt_playlist_video ON yt_playlist_tracks(video_id);
+-- One row per track and day. An empty day means "some time before we started counting".
+CREATE TABLE IF NOT EXISTS yt_plays (
+    video_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    PRIMARY KEY (video_id, day)
+);
 """
 
-JSON_COLUMNS = {"info", "candidates", "chosen", "before", "after"}
+JSON_COLUMNS = {"info", "candidates", "chosen", "before", "after", "artists"}
 
 DEFAULT_SETTINGS = {
     "inbox": "",
@@ -130,6 +165,14 @@ class Database:
     def execute(self, sql: str, args=()) -> sqlite3.Cursor:
         with self._lock, self._conn:
             return self._conn.execute(sql, args)
+
+    @contextmanager
+    def batch(self):
+        """Several statements that succeed or fail together."""
+        with self._lock, self._conn:
+            yield self._conn
+
+    encode = staticmethod(_encode)
 
     # settings
 

@@ -90,6 +90,7 @@ class Library:
         self.db = db
         self.cache = cache
         self.version = 0
+        self.on_change = lambda: None
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._scan_lock = threading.Lock()
@@ -149,6 +150,8 @@ class Library:
                     changed = True
             if changed:
                 self.version += 1
+        if changed:
+            self.on_change()
 
     def _index(self, path: Path, stat: os.stat_result) -> None:
         info = tags.read(path)

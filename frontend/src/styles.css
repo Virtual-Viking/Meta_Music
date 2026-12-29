@@ -56,11 +56,11 @@ nav a[aria-current] { background: rgb(0 0 0 / 0.36); color: var(--text); }
 .state.offline::before { background: var(--bad); }
 @keyframes pulse { to { opacity: 0.3; } }
 main { border-radius: 26px; padding: 26px 32px; overflow: auto; min-height: 0; }
-main > *:not(.library, .album, .empty, .settings) { max-width: 1240px; margin-inline: auto; }
-main.page-library { overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); padding: 0; }
-main.page-library > .banner { margin: 20px 32px 0; }
+main > *:not(.library, .youtube, .album, .empty, .settings) { max-width: 1240px; margin-inline: auto; }
+main:is(.page-library, .page-youtube) { overflow: hidden; display: grid; grid-template-rows: minmax(0, 1fr); padding: 0; }
+main:is(.page-library, .page-youtube) > .banner { margin: 20px 32px 0; }
 .has-player main { padding-bottom: 100px; }
-.has-player main.page-library { padding-bottom: 0; }
+.has-player main:is(.page-library, .page-youtube) { padding-bottom: 0; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
 
 /* Controls */
@@ -172,6 +172,36 @@ input[type="range"]::-webkit-slider-thumb { appearance: none; width: 14px; heigh
 .album-side > .cover { width: 100%; max-width: 270px; border-radius: 12px; box-shadow: 0 18px 40px rgb(0 0 0 / 0.35); font-size: 90px; }
 .album-side h1 { margin-top: 6px; }
 .album .songs { padding-top: 26px; }
+
+/* YouTube Music */
+.youtube { display: flex; flex-direction: column; min-height: 0; }
+.youtube > .banner { margin: 0 28px 12px; }
+.youtube .songs { flex: 1; }
+.yt-logo { flex: none; }
+.yt-head { display: flex; align-items: center; gap: 14px; padding: 20px 28px 14px; }
+.yt-head h1 { font-size: 22px; }
+.yt-owned { color: var(--muted); margin-right: 8px; }
+.yt-owned strong { color: var(--good); }
+.yt-bar { display: flex; align-items: center; gap: 12px; padding: 0 28px 10px; }
+.yt-bar .search-box, .yt-sort { margin-left: auto; }
+.yt-bar .filters { margin: 0; }
+.yt-bar select { max-width: 320px; }
+.yt-sort { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.yt-song { display: flex; align-items: center; }
+.yt-song:hover { background: rgb(255 255 255 / 0.05); }
+button.song-lead { padding: 0; background: none; border-radius: 7px; }
+.yt-badge { width: 128px; padding: 3px 10px; font-size: 13px; background: rgb(0 0 0 / 0.24); color: var(--muted); flex: none; }
+.yt-badge.offline { color: var(--good); }
+.yt-badge.possible { color: var(--accent); }
+.yt-detail { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 2px 12px 10px 70px; padding: 10px 14px; border-radius: 12px; background: rgb(0 0 0 / 0.24); }
+.yt-detail .cover { width: 36px; border-radius: 6px; }
+.yt-connect { width: 100%; max-width: 560px !important; padding: 7vh 20px 120px; display: grid; gap: 16px; align-content: start; justify-items: center; text-align: center; overflow-y: auto; }
+.yt-connect .banner { margin: 0; }
+.yt-connect details { width: 100%; border: 0; text-align: left; }
+.yt-connect summary { justify-content: center; color: var(--accent); }
+.yt-connect ol { list-style: decimal; padding-left: 22px; display: grid; gap: 6px; }
+.yt-connect form { display: grid; gap: 10px; justify-items: start; }
+textarea { font: 13px/1.4 Consolas, monospace; color: var(--text); background: rgb(0 0 0 / 0.26); border: 1px solid var(--line); border-radius: 12px; padding: 10px 13px; width: 100%; resize: vertical; }
 
 /* Player bar */
 .player-bar {
@@ -321,7 +351,7 @@ small { color: var(--muted); font-size: 13px; }
   nav { grid-column: 1; }
   nav a { padding: 7px 13px; }
   .album { grid-template-columns: 270px minmax(0, 1fr); }
-  .song-album { display: none; }
+  .song-album, .yt-owned { display: none; }
   .now-body { gap: 28px; }
   .deck { width: min(100vh - 130px, 47vw); }
 }

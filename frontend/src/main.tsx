@@ -8,9 +8,10 @@ import { Overview } from "./Overview";
 import { coverUrl, player, usePlayer, type Equaliser, type Track } from "./player";
 import { Review } from "./Review";
 import { SettingsPage } from "./SettingsPage";
+import { YouTube } from "./YouTube";
 import "./styles.css";
 
-const PAGES = { library: "Library", inbox: "Inbox", review: "Review", history: "History", settings: "Settings" };
+const PAGES = { library: "Library", youtube: "YouTube Music", inbox: "Inbox", review: "Review", history: "History", settings: "Settings" };
 type Page = keyof typeof PAGES;
 
 const currentPage = (): Page => {
@@ -123,6 +124,7 @@ function App() {
             </p>
           )}
           {page === "library" && <Library tracks={tracks} status={status} onCentre={setShelf} />}
+          {page === "youtube" && <YouTube library={tracks} />}
           {page === "inbox" && <Overview status={status} onScan={() => control("scan")} />}
           {page === "review" && <Review onChange={refresh} />}
           {page === "history" && <History />}

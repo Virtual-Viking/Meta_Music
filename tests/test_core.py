@@ -9,11 +9,13 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from metamusic import identify, tags
+from metamusic import identify, tags, vault
 from metamusic.api import create_app
+from metamusic.compare import LocalIndex
 from metamusic.catalog import Catalog, Throttle, fingerprint
 from metamusic.db import Database
 from metamusic.exporter import check_template, relative_path
+from metamusic.youtube import cookie_from_text
 
 _png = io.BytesIO()
 Image.new("RGB", (8, 8), "#c04020").save(_png, "PNG")
@@ -79,23 +81,71 @@ class FakeServices:
         return httpx.Response(200, json=found) if found else httpx.Response(404)
 
 
+def yt(video_id, title, artist, seconds, **extra):
+    return {"videoId": video_id, "title": title, "artists": [{"name": artist, "id": "x"}],
+            "album": {"name": "Album", "id": "y"}, "duration_seconds": seconds,
+            "thumbnails": [{"url": "https://lh3.example/abc=w60-h60-l90"}], "isAvailable": True, **extra}
+
+
+class FakeYouTube:
+    def __init__(self):
+        self.signed_in = True
+        self.broken = set()
+        self.library = [yt("lib1", "Blue Harbour", "The Testers", 21), yt("lib2", "Not Owned", "Someone", 200)]
+        self.liked = [yt("lib1", "Blue Harbour", "The Testers", 21), yt("like1", "Blue Harbour (Live)", "The Testers", 60)]
+        self.playlists = {"PL1": ("Road trip", [yt("lib2", "Not Owned", "Someone", 200), {"videoId": None, "title": "Gone"}])}
+        self.history = [yt("lib2", "Not Owned", "Someone", 200, played="Today"),
+                        yt("lib1", "Blue Harbour", "The Testers", 21, played="This week")]
+
+    def _check(self, name):
+        if name in self.broken:
+            raise KeyError("changed layout")
+
+    def get_account_info(self):
+        if not self.signed_in:
+            raise KeyError("accountName")
+        return {"accountName": "Tester", "channelHandle": "@tester", "accountPhotoUrl": "https://x"}
+
+    def get_library_songs(self, limit, order):
+        self._check("library")
+        return self.library
+
+    def get_liked_songs(self, limit):
+        self._check("liked")
+        return {"tracks": self.liked}
+
+    def get_library_playlists(self, limit):
+        return [{"playlistId": "LM", "title": "Liked Music"},
+                *({"playlistId": k, "title": v[0]} for k, v in self.playlists.items())]
+
+    def get_playlist(self, playlist_id, limit):
+        self._check(playlist_id)
+        return {"tracks": self.playlists[playlist_id][1]}
+
+    def get_history(self):
+        return self.history
+
+
 @pytest.fixture
 def env(tmp_path):
     services = FakeServices()
+    youtube = FakeYouTube()
     catalog = Catalog(transport=httpx.MockTransport(services))
     catalog._musicbrainz = catalog._acoustid = Throttle(0)
     catalog.retry_wait = 0
     db = Database(tmp_path / "test.db")
     inbox, export = tmp_path / "inbox", tmp_path / "export"
     inbox.mkdir()
-    app = create_app(db, catalog, run_worker=False, cache=tmp_path / "cache")
+    app = create_app(db, catalog, run_worker=False, cache=tmp_path / "cache",
+                     youtube_client=lambda headers: youtube)
     with TestClient(app, base_url="http://127.0.0.1") as client:
         response = client.put("/api/settings", json={
             "inbox": str(inbox), "export": str(export), "acoustid_key": "k"})
         assert response.status_code == 200, response.text
         yield type("Env", (), dict(
             services=services, db=db, inbox=inbox, export=export, client=client,
-            worker=app.state.worker, library=app.state.library))
+            worker=app.state.worker, library=app.state.library,
+            youtube=app.state.youtube, fake_youtube=youtube))
     db.close()
 
 
@@ -380,3 +430,106 @@ def test_equaliser_settings_are_checked(env):
     assert env.client.get("/api/settings").json()["equaliser"] == good
     assert put({**good, "gains": [0] * 9}) == 422
     assert put({**good, "gains": [40] * 10}) == 422
+
+
+COOKIE = "VISITOR=1; __Secure-3PAPISID=abc/def; SID=x%3D"
+
+
+@pytest.mark.parametrize("text,user", [
+    (f"accept: */*\ncookie: {COOKIE}\nx-goog-authuser: 2\n", "2"),
+    (f"accept\n*/*\ncookie\n{COOKIE}\nx-goog-authuser\n1\n", "1"),
+    (f"curl 'https://music.youtube.com/youtubei/v1/browse' -H 'x-goog-authuser: 0' -b '{COOKIE}' --data-raw '{{}}'", "0"),
+    (f'fetch("https://music.youtube.com", {{"headers": {{"x-goog-authuser": "3", "cookie": "{COOKIE}"}}}});', "3"),
+    (COOKIE, "0"),
+])
+def test_sign_in_text_formats(text, user):
+    assert cookie_from_text(text) == (COOKIE, user)
+
+
+def test_sign_in_text_without_session_is_refused(env):
+    bad = env.client.post("/api/youtube/paste", json={"text": "cookie: VISITOR=1; nothing=useful"})
+    assert bad.status_code == 422 and "sign-in" in bad.json()["detail"]
+    env.fake_youtube.signed_in = False
+    assert env.client.post("/api/youtube/paste", json={"text": COOKIE}).status_code == 422
+    assert env.client.get("/api/youtube").json()["connected"] is False
+
+
+@pytest.mark.parametrize("title,artists,seconds,expected", [
+    ("Blinding Lights", ["The Weeknd"], 201, "offline"),
+    ("The Weeknd - Blinding Lights (Official Video)", ["TheWeekndVEVO"], 203, "offline"),
+    ("Blinding Lights (Official Video)", ["The Weeknd"], 263, "possible"),
+    ("Blinding Lights (Remix)", ["The Weeknd", "ROSALIA"], 201, "possible"),
+    ("Blinding Lights", ["Teddy Swims"], 201, "missing"),
+    ("Blinding", ["Florence + The Machine"], 280, "missing"),
+    ("Blinding Lights", ["The Weeknd"], None, "possible"),
+    ("Kesariya (From \"Brahmastra\")", ["Pritam", "Arijit Singh"], 268, "offline"),
+    ("Save Your Tears (Remix) (feat. Ariana Grande)", ["The Weeknd"], 191, "offline"),
+    ("Save Your Tears", ["The Weeknd"], 215, "possible"),
+    ("\u0924\u0941\u092e \u0939\u0940 \u0939\u094b", ["Arijit Singh"], 262, "offline"),
+])
+def test_local_comparison(title, artists, seconds, expected):
+    def local(id_, name, artist, duration):
+        return {"id": id_, "title": name, "artist": artist, "albumartist": artist, "duration": duration}
+    index = LocalIndex([
+        local(1, "Blinding Lights", "The Weeknd", 200.1), local(2, "Kesariya", "Pritam, Arijit Singh & Amitabh Bhattacharya", 268.4),
+        local(3, "Save Your Tears (remix)", "The Weeknd & Ariana Grande", 191.0),
+        local(4, "\u0924\u0941\u092e \u0939\u0940 \u0939\u094b", "Arijit Singh", 262.0)])
+    assert index.find({"title": title, "artists": artists, "duration": seconds})[0] == expected
+
+
+def connect(env):
+    assert env.client.post("/api/youtube/paste", json={"text": COOKIE}).status_code == 200
+    env.youtube.sync()
+    env.youtube.match()
+
+
+def test_sync_marks_what_is_owned(env):
+    make_audio(env.inbox / "x.mp3")
+    scan(env)
+    env.worker.step()
+    env.library.scan()
+    connect(env)
+    status = env.client.get("/api/youtube").json()
+    assert status["counts"] == {"offline": 1, "possible": 1, "missing": 1}
+    assert status["account"]["name"] == "Tester" and status["error"] is None
+    assert status["playlists"] == [{"id": "PL1", "title": "Road trip", "tracks": 1, "offline": 0}]
+    view = lambda v: [(t["video_id"], t["status"]) for t in env.client.get(f"/api/youtube/tracks?view={v}").json()]
+    assert view("library") == [("lib1", "offline"), ("lib2", "missing")]
+    assert view("liked") == [("lib1", "offline"), ("like1", "possible")]
+    assert view("PL1") == [("lib2", "missing")]
+    assert view("recent") == [("lib2", "missing"), ("lib1", "offline")]
+    assert env.client.post("/api/youtube/tracks/like1/mark", json={"mark": "offline"}).status_code == 200
+    env.youtube.match()
+    assert view("liked")[1] == ("like1", "offline")
+
+
+def test_plays_are_counted_once_per_day(env):
+    connect(env)
+    env.youtube.sync(history_only=True)
+    plays = lambda: {t["video_id"]: t["plays"] for t in env.client.get("/api/youtube/tracks?view=recent").json()}
+    assert plays() == {"lib2": 1, "lib1": 1}
+    env.fake_youtube.history[0]["played"] = "Yesterday"
+    env.youtube.sync(history_only=True)
+    assert plays() == {"lib2": 2, "lib1": 1}
+
+
+def test_failed_part_keeps_old_data(env):
+    connect(env)
+    env.fake_youtube.broken = {"library", "PL1"}
+    env.youtube.sync()
+    status = env.client.get("/api/youtube").json()
+    assert status["error"] == "Could not update your library or playlists."
+    assert status["sizes"]["library"] == 2 and status["playlists"][0]["tracks"] == 1
+
+
+def test_expired_session_and_disconnect(env):
+    connect(env)
+    saved = env.youtube._file.read_bytes()
+    assert b"PAPISID" not in saved and vault.load(env.youtube._file)["method"] == "browser"
+    env.fake_youtube.signed_in = False
+    env.youtube.sync()
+    status = env.client.get("/api/youtube").json()
+    assert "ended" in status["error"] and status["sizes"]["library"] == 2
+    env.client.post("/api/youtube/disconnect")
+    status = env.client.get("/api/youtube").json()
+    assert not status["connected"] and status["sizes"]["library"] == 0 and not env.youtube._file.exists()

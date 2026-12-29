@@ -5,7 +5,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -18,6 +18,7 @@ from .catalog import Catalog, TemporaryError
 from .db import DEFAULT_SETTINGS, Database, data_dir
 from .library import Library
 from .worker import Worker
+from .youtube import OfflineError, SignInError, YouTubeMusic
 
 # PyInstaller unpacks bundled files under sys._MEIPASS.
 ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
@@ -54,6 +55,14 @@ class ManualSearch(BaseModel):
     artist: str = Field("", max_length=300)
 
 
+class PastedSignIn(BaseModel):
+    text: str = Field(min_length=20, max_length=100_000)
+
+
+class Mark(BaseModel):
+    mark: Literal["offline", "missing"] | None
+
+
 def _check_folders(inbox: str, export: str) -> None:
     for label, value in (("Inbox", inbox), ("Export", export)):
         if value and not Path(value).is_absolute():
@@ -72,24 +81,30 @@ def _check_folders(inbox: str, export: str) -> None:
 
 
 def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = True,
-               cache: Path | None = None) -> FastAPI:
+               cache: Path | None = None, youtube_client=None) -> FastAPI:
     """shell is the desktop window, when there is one."""
-    library = Library(db, cache or data_dir() / "cache")
+    cache = cache or data_dir() / "cache"
+    library = Library(db, cache)
+    youtube = YouTubeMusic(db, library, cache.parent, shell,
+                           **({"client": youtube_client} if youtube_client else {}))
     worker = Worker(db, catalog, on_export=library.refresh_soon)
 
     @asynccontextmanager
     async def lifespan(_app):
         if run_worker:
             worker.start()
+            youtube.start()
             library.start()
         yield
         worker.stop()
         library.stop()
+        youtube.stop()
         catalog.close()
 
     app = FastAPI(title="Meta Music", version=__version__, lifespan=lifespan)
     app.state.worker = worker
     app.state.library = library
+    app.state.youtube = youtube
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -272,6 +287,47 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
         if not found:
             raise HTTPException(404, "This track could not be opened")
         return FileResponse(found[0], media_type=found[1], headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/youtube")
+    def youtube_status():
+        return youtube.status()
+
+    @app.get("/api/youtube/tracks")
+    def youtube_tracks(view: str):
+        return youtube.tracks(view)
+
+    @app.post("/api/youtube/connect")
+    def youtube_connect():
+        if shell is None:
+            raise HTTPException(409, "Signing in needs the Windows app")
+        youtube.connect_window()
+        return {"ok": True}
+
+    @app.post("/api/youtube/paste")
+    def youtube_paste(body: PastedSignIn):
+        try:
+            youtube.connect_text(body.text)
+        except SignInError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except OfflineError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/api/youtube/sync")
+    def youtube_sync():
+        youtube.sync_soon()
+        return {"ok": True}
+
+    @app.post("/api/youtube/disconnect")
+    def youtube_disconnect():
+        youtube.disconnect()
+        return {"ok": True}
+
+    @app.post("/api/youtube/tracks/{video_id}/mark")
+    def youtube_mark(video_id: str, body: Mark):
+        if not youtube.mark(video_id, body.mark):
+            raise HTTPException(404, "That track is no longer in the list")
+        return {"ok": True}
 
     @app.post("/api/window/{action}")
     def window(action: str):
