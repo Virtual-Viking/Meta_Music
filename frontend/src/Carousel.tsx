@@ -65,7 +65,7 @@ export function Carousel({ albums, start, onCentre, onOpen }: {
   useEffect(() => {
     const element = stage.current!;
     const resize = new ResizeObserver(() => {
-      size.current = Math.max(170, Math.min(element.clientHeight * 0.76, element.clientWidth * 0.4, 760));
+      size.current = Math.max(170, Math.min(element.clientHeight * 0.76, element.clientWidth * (element.clientWidth < element.clientHeight * 1.2 ? 0.58 : 0.4), 760));
       element.style.setProperty("--sleeve", `${size.current}px`);
       place();
     });
@@ -144,7 +144,7 @@ export function Carousel({ albums, start, onCentre, onOpen }: {
                 else go(i);
               }}>
               <div className="sleeve-disc"><Cover track={albums[i].tracks[0]} size={96} /></div>
-              <Cover track={albums[i].tracks[0]} size={innerHeight > 1100 ? 1200 : 600} className="sleeve-front" />
+              <Cover track={albums[i].tracks[0]} size={innerHeight * devicePixelRatio > 1900 ? 2400 : innerHeight * devicePixelRatio > 900 ? 1200 : 600} className="sleeve-front" />
               {(["left", "right"] as const).map((side) => (
                 <div key={side} className={`spine ${side} ${isPale(albums[i].tracks[0].colour) ? "pale" : ""}`} style={{ backgroundColor: albums[i].tracks[0].colour ?? "#3a3f4b" }}>
                   <span><b>{albums[i].title}</b> {albums[i].artist}</span>

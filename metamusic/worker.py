@@ -14,6 +14,8 @@ log = logging.getLogger("metamusic")
 
 
 class Worker:
+    settle = 10  # seconds a file must stay unchanged; slow downloads pause for a moment now and then
+
     def __init__(self, db: Database, catalog: Catalog, on_export=lambda: None):
         self.db = db
         self.catalog = catalog
@@ -21,7 +23,7 @@ class Worker:
         self.notice: str | None = None
         self.current: dict | None = None
         self.last_scan: float | None = None
-        self._pending: dict[str, tuple[int, float]] = {}
+        self._pending: dict[str, tuple[tuple[int, float], float]] = {}
         self._stop = threading.Event()
         self._scan_now = threading.Event()
         self._work = threading.Event()
@@ -86,8 +88,12 @@ class Worker:
                 stamp = (stat.st_size, stat.st_mtime)
                 if known.get(str(path)) == stamp:
                     continue
-                if self._pending.get(str(path)) != stamp or not self._readable(path):
-                    pending[str(path)] = stamp
+                seen, since = self._pending.get(str(path), (None, 0.0))
+                if seen != stamp:
+                    pending[str(path)] = (stamp, time.monotonic())
+                    continue
+                if time.monotonic() - since < self.settle or not self._readable(path):
+                    pending[str(path)] = (stamp, since)
                     continue
                 added += self.db.add_or_refresh_job(str(path), *stamp)
         self._pending = pending
@@ -169,6 +175,19 @@ class Worker:
         else:
             self.db.update_job(job["id"], status="review")
 
+    def _replace_earlier(self, job: dict, target: Path, source: Path, meta: dict, settings: dict) -> Path:
+        """A file that changed is exported again. Its earlier export may be incomplete, so it goes."""
+        root = Path(settings["export"])
+        for entry in self.db.query(
+                "SELECT id, export_path FROM history WHERE job_id = ? AND undone IS NULL", (job["id"],)):
+            try:
+                exporter.remove_export(Path(entry["export_path"]), source, root)
+            except exporter.ExportError as exc:
+                log.warning("Kept an earlier export of %s: %s", source.name, exc)
+                continue
+            self.db.execute("UPDATE history SET undone = ? WHERE id = ?", (time.time(), entry["id"]))
+        return exporter.settle_name(target, root / exporter.relative_path(settings["naming"], meta, source.suffix))
+
     def _export(self, job: dict, chosen: dict, settings: dict, approved_by: str,
                 before: dict | None = None) -> None:
         if not settings["export"]:
@@ -178,7 +197,7 @@ class Worker:
         cover = None
         if settings["cover_art"]:
             cover = self.catalog.cover(meta.get("mb_album"), meta.get("mb_releasegroup"))
-        target = exporter.export(source, meta, settings, cover)
+        target = self._replace_earlier(job, exporter.export(source, meta, settings, cover), source, meta, settings)
         if before is None:
             before = (job["info"] or {}).get("tags", {})
         self.db.add_history(

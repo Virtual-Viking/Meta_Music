@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { clock, request, usePoll } from "./api";
 import { player, type Track } from "./player";
+import { Shops } from "./Shops";
 import { Cover, Icon, Quality, tint } from "./ui";
 
 interface BuyItem {
@@ -17,23 +18,6 @@ interface Playlists { playlists: { id: string; title: string; total: number; tra
 
 const VIEWS = { buy: "Buy list", albums: "Albums", playlists: "Playlists", checkup: "Checkup" };
 type View = keyof typeof VIEWS;
-
-const SHOPS: [string, (q: string) => string][] = [
-  ["Bandcamp", (q) => `https://bandcamp.com/search?q=${q}`],
-  ["Qobuz", (q) => `https://www.qobuz.com/us-en/search/tracks/${q}`],
-  ["Apple Music", (q) => `https://music.apple.com/us/search?term=${q}`],
-  ["Amazon", (q) => `https://www.amazon.com/s?k=${q}&i=digital-music`],
-];
-
-function Shops({ query }: { query: string }) {
-  return (
-    <span className="shops">
-      {SHOPS.map(([name, link]) => (
-        <a key={name} className="button" href={link(encodeURIComponent(query))} target="_blank" rel="noreferrer">{name}</a>
-      ))}
-    </span>
-  );
-}
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const reasons = (item: BuyItem) => [
@@ -92,8 +76,10 @@ function Buy({ version }: { version: number }) {
       {error && <p className="banner bad" role="alert">{error}</p>}
       <ol className="songs">
         {found.slice(0, limit).map((item) => (
-          <li key={item.key}>
-            <div className="song yt-song">
+          <li key={item.key} className={open === item.key && !showHidden ? "opened" : undefined}>
+            <div className={`song yt-song ${showHidden ? "" : "clickable"}`} onClick={() => {
+              if (!showHidden && !getSelection()?.toString()) setOpen(open === item.key ? null : item.key);
+            }}>
               <span className="song-lead">
                 {item.thumbnail
                   ? <img className="cover" src={item.thumbnail} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
@@ -107,13 +93,14 @@ function Buy({ version }: { version: number }) {
               {showHidden
                 ? <button onClick={() => hide(item.key, false)}>Put back</button>
                 : <>
-                  <button aria-expanded={open === item.key} onClick={() => setOpen(open === item.key ? null : item.key)}>Find it</button>
-                  <button className="quiet" onClick={() => hide(item.key, true)}>Hide</button>
+                  <button aria-expanded={open === item.key} onClick={(e) => { e.stopPropagation(); setOpen(open === item.key ? null : item.key); }}>
+                    {open === item.key ? "Close" : "Find it"}</button>
+                  <button className="quiet" onClick={(e) => { e.stopPropagation(); hide(item.key, true); }}>Hide</button>
                 </>}
               <span className="num">{item.duration ? clock(item.duration) : ""}</span>
             </div>
             {open === item.key && !showHidden && (
-              <div className="yt-detail">
+              <div className="opened-body">
                 <Shops query={`${item.artists[0] ?? ""} ${item.title}`.trim()} />
                 <a href={`https://music.youtube.com/watch?v=${item.video_id}`} target="_blank" rel="noreferrer">Listen on YouTube Music</a>
               </div>
@@ -146,7 +133,7 @@ function AlbumList({ locals }: { locals: Map<number, Track> }) {
         {unfinished.map((album) => {
           const have = album.total - album.missing.length, cover = locals.get(album.cover);
           return (
-            <li key={album.id}>
+            <li key={album.id} className={open === album.id ? "opened" : undefined}>
               <button className="song" aria-expanded={open === album.id} onClick={() => setOpen(open === album.id ? null : album.id)}>
                 <span className="song-lead">{cover && <Cover track={cover} size={96} />}</span>
                 <span className="song-name"><span className="clip">{album.title}</span>
@@ -155,7 +142,7 @@ function AlbumList({ locals }: { locals: Map<number, Track> }) {
                 <span className="have">{have} of {album.total}</span>
               </button>
               {open === album.id && (
-                <div className="yt-detail missing">
+                <div className="opened-body missing">
                   <ul>
                     {album.missing.map((t, i) => (
                       <li key={i}><span className="num">{t.track ?? ""}</span> <span className="grow">{t.title}</span>

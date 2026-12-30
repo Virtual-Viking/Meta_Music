@@ -20,6 +20,7 @@ export interface Track {
   has_art: boolean;
   colour: string | null;
   stamp: number;
+  art_stamp?: string;
 }
 
 export interface Equaliser { enabled: boolean; preset: string; gains: number[] }
@@ -89,7 +90,7 @@ export const headroom = (eq: Equaliser, rate?: number) =>
 
 export const audioUrl = (track: Track) => `/api/library/${track.id}/audio?v=${track.stamp}`;
 export const coverUrl = (track: Track, size: number) =>
-  `/api/library/${track.id}/cover?size=${size}&v=${track.stamp}`;
+  `/api/library/${track.id}/cover?size=${size}&v=${track.art_stamp ?? track.stamp}`;
 
 const shuffled = <T,>(items: T[]) => {
   const out = [...items];
@@ -100,16 +101,16 @@ const shuffled = <T,>(items: T[]) => {
   return out;
 };
 
+interface Voice { track: Track; buffer: AudioBuffer; source: AudioBufferSourceNode; gain: GainNode; startedAt: number; offset: number }
+const LONGEST = 15 * 60; // seconds; longer tracks would take too much memory
+const cutShort = (track: Track, buffer: AudioBuffer) => buffer.duration < track.duration - 2;
+
 class Player {
   state: State = {
     queue: [], index: -1, playing: false, shuffle: false, repeat: "off", volume: 0.8,
     eq: { enabled: false, preset: "Flat", gains: PRESETS.Flat }, outputRate: null, error: null,
   };
   private listeners = new Set<() => void>();
-  // Two decks, so the next track is already loaded when this one ends.
-  private decks = [this.makeDeck(), this.makeDeck()];
-  private active = 0;
-  private loaded: (number | null)[] = [null, null];
   private ordered: Track[] = [];
   private context: AudioContext | null = null;
   private preamp!: GainNode;
@@ -118,6 +119,20 @@ class Player {
   private analyser!: AnalyserNode;
   private bins!: Uint8Array<ArrayBuffer>;
   private saveTimer = 0;
+
+  // Tracks are decoded to memory and joined on the exact sample, so there is no gap between them.
+  private voice: Voice | null = null;
+  private following: Voice | null = null;
+  private buffers = new Map<string, Promise<AudioBuffer>>();
+  private preparing = false;
+  private unplayable = ""; // the turn and track that could not be prepared
+  private position = 0;
+  private turn = 0; // goes up with every start, stop and seek, so that late replies are ignored
+  // This element is silent. Windows needs it for media keys and the volume overlay. It also plays
+  // tracks that are too long to keep in memory.
+  private element = this.makeElement();
+  private elementGain!: GainNode;
+  private streaming = false;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -130,30 +145,36 @@ class Player {
   }
 
   get current(): Track | null { return this.state.queue[this.state.index] ?? null; }
-  private get deck() { return this.decks[this.active]; }
-  get time() { return this.deck.currentTime || 0; }
+  get time() {
+    if (this.streaming) return this.element.currentTime || 0;
+    if (!this.voice || !this.context) return this.position;
+    const { offset, startedAt, buffer } = this.voice;
+    return Math.max(offset, Math.min(buffer.duration, offset + this.context.currentTime - startedAt));
+  }
   get duration() {
-    return Number.isFinite(this.deck.duration) ? this.deck.duration : this.current?.duration ?? 0;
+    if (this.streaming && Number.isFinite(this.element.duration)) return this.element.duration;
+    return this.voice?.buffer.duration ?? this.current?.duration ?? 0;
   }
 
-  private makeDeck() {
-    const deck = new Audio();
-    deck.preload = "auto";
-    deck.addEventListener("ended", () => { if (deck === this.deck) this.finished(); });
-    deck.addEventListener("timeupdate", () => {
-      if (deck === this.deck && deck.duration - deck.currentTime < 20) this.prepareNext();
-    });
-    deck.addEventListener("error", () => {
-      if (deck !== this.deck || !this.current || !deck.getAttribute("src")) return;
-      this.loaded[this.active] = null;
-      this.set({ playing: false, error: `“${this.current.title}” could not be played.` });
+  private makeElement() {
+    const element = new Audio();
+    element.preload = "auto";
+    element.addEventListener("ended", () => { if (this.streaming) this.finished(); });
+    element.addEventListener("error", () => {
+      if (this.streaming && this.current && element.getAttribute("src")) this.fail();
     });
     // Covers pauses that come from Windows, such as unplugging headphones.
-    deck.addEventListener("pause", () => {
-      // By the time this arrives the deck may already be playing the next track.
-      if (deck === this.deck && deck.paused && !deck.ended && this.state.playing) this.set({ playing: false });
+    element.addEventListener("pause", () => {
+      if (element.paused && !element.ended && this.state.playing) this.pause();
     });
-    return deck;
+    setInterval(() => this.tick(), 100);
+    return element;
+  }
+
+  private fail() {
+    this.halt();
+    this.element.pause();
+    this.set({ playing: false, error: `“${this.current?.title}” could not be played.` });
   }
 
   private setUpAudio() {
@@ -171,7 +192,9 @@ class Player {
     this.analyser.fftSize = 4096;
     this.analyser.smoothingTimeConstant = 0.78;
     this.bins = new Uint8Array(this.analyser.frequencyBinCount);
-    for (const deck of this.decks) context.createMediaElementSource(deck).connect(this.preamp);
+    this.elementGain = context.createGain();
+    this.elementGain.gain.value = 0;
+    context.createMediaElementSource(this.element).connect(this.elementGain).connect(this.preamp);
     let node: AudioNode = this.preamp;
     for (const filter of this.filters) node = node.connect(filter);
     node.connect(this.analyser);
@@ -234,27 +257,98 @@ class Player {
   private start(index: number) {
     const track = this.state.queue[index];
     if (!track) return;
-    this.setUpAudio();
-    this.deck.pause();
-    const spare = 1 - this.active;
-    if (this.loaded[spare] === track.id) this.active = spare;
-    else {
-      this.deck.src = audioUrl(track);
-      this.loaded[this.active] = track.id;
-    }
-    this.deck.currentTime = 0;
+    this.halt();
+    this.position = 0;
     this.set({ index, playing: true, error: null });
-    this.announce(track);
-    this.resume();
+    this.launch();
   }
 
-  private resume() {
-    const deck = this.deck;
-    this.context?.resume();
-    deck.play().catch((error: DOMException) => {
-      // AbortError only means another track was chosen before this one started.
-      if (deck === this.deck && error.name === "NotAllowedError") this.set({ playing: false });
+  /** Play the current track from the current position. */
+  private async launch() {
+    const track = this.current!, turn = ++this.turn;
+    this.setUpAudio();
+    this.context!.resume();
+    this.streaming = track.duration > LONGEST;
+    this.follow(track);
+    if (this.streaming) return;
+    try {
+      const buffer = await this.decode(track);
+      if (turn !== this.turn) return;
+      // A damaged file can stop decoding early. The element skips the damage and carries on.
+      if (cutShort(track, buffer)) throw new Error("damaged");
+      this.voice = this.speak(track, buffer, this.context!.currentTime + 0.03, this.position, true);
+      this.report();
+    } catch {
+      if (turn !== this.turn) return;
+      this.streaming = true; // the element may still manage
+      this.follow(track);
+    }
+  }
+
+  /** Keep the element on the same track. */
+  private follow(track: Track) {
+    const address = audioUrl(track);
+    if (this.element.getAttribute("src") !== address) this.element.src = address;
+    this.element.loop = !this.streaming;
+    this.elementGain.gain.value = this.streaming ? 1 : 0;
+    this.element.currentTime = this.position;
+    this.announce(track);
+    this.element.play().catch((error: DOMException) => {
+      if (error.name === "NotAllowedError") this.pause();
+      else if (error.name === "NotSupportedError" && this.streaming) this.fail();
     });
+  }
+
+  private decode(track: Track): Promise<AudioBuffer> {
+    const key = audioUrl(track);
+    let buffer = this.buffers.get(key);
+    if (!buffer) {
+      buffer = fetch(key).then((reply) => {
+        if (!reply.ok) throw new Error("unavailable");
+        return reply.arrayBuffer();
+      }).then((data) => this.context!.decodeAudioData(data));
+      this.buffers.set(key, buffer);
+      buffer.catch(() => this.buffers.delete(key));
+    }
+    // Only this track and the next one stay in memory.
+    const next = this.upcoming();
+    const keep = new Set([key, this.current && audioUrl(this.current), next && audioUrl(next)]);
+    for (const old of this.buffers.keys()) if (!keep.has(old)) this.buffers.delete(old);
+    return buffer;
+  }
+
+  private speak(track: Track, buffer: AudioBuffer, when: number, offset: number, fade: boolean): Voice {
+    const source = this.context!.createBufferSource(), gain = this.context!.createGain();
+    source.buffer = buffer;
+    source.connect(gain).connect(this.preamp);
+    if (fade && offset > 0) {
+      gain.gain.setValueAtTime(0, when);
+      gain.gain.linearRampToValueAtTime(1, when + 0.01);
+    }
+    source.start(when, Math.min(offset, buffer.duration));
+    return { track, buffer, source, gain, startedAt: when, offset };
+  }
+
+  private hush(voice: Voice | null) {
+    if (!voice || !this.context) return;
+    const now = this.context.currentTime;
+    if (voice.startedAt > now) voice.source.stop();
+    else {
+      voice.gain.gain.setTargetAtTime(0, now, 0.004); // no click
+      voice.source.stop(now + 0.03);
+    }
+  }
+
+  private dropFollowing() {
+    this.hush(this.following);
+    this.following = null;
+  }
+
+  private halt() {
+    this.turn++;
+    this.hush(this.voice);
+    this.dropFollowing();
+    this.voice = null;
   }
 
   private nextIndex(): number | null {
@@ -263,33 +357,70 @@ class Player {
     return repeat === "all" && queue.length ? 0 : null;
   }
 
-  private prepareNext() {
+  private upcoming(): Track | null {
+    if (this.state.repeat === "one") return this.current;
     const next = this.nextIndex();
-    const track = next === null || this.state.repeat === "one" ? null : this.state.queue[next];
-    const spare = 1 - this.active;
-    if (!track || this.loaded[spare] === track.id || this.loaded[this.active] === track.id) return;
-    this.decks[spare].src = audioUrl(track);
-    this.loaded[spare] = track.id;
+    return next === null ? null : this.state.queue[next];
+  }
+
+  private tick() {
+    if (!this.state.playing || !this.context) return;
+    const left = this.duration - this.time;
+    if (left < 25) this.prepare();
+    const voice = this.voice;
+    if (!voice || this.context.currentTime < voice.startedAt + voice.buffer.duration - voice.offset) return;
+    if (!this.following) return this.finished();
+    // The next track is already sounding. Only the display has to catch up.
+    this.turn++;
+    this.voice = this.following;
+    this.following = null;
+    this.position = 0;
+    if (this.state.repeat !== "one") this.set({ index: this.nextIndex()! });
+    this.follow(this.voice.track);
+    this.report();
+  }
+
+  /** Line the next track up behind this one. */
+  private async prepare() {
+    const next = this.upcoming(), voice = this.voice, turn = this.turn;
+    if (this.following || this.preparing || !next || next.duration > LONGEST || this.unplayable === `${turn}:${next.id}`) return;
+    this.preparing = true;
+    try {
+      const buffer = await this.decode(next);
+      if (!voice || turn !== this.turn || this.following || this.upcoming() !== next || cutShort(next, buffer)) return;
+      const seam = voice.startedAt + voice.buffer.duration - voice.offset;
+      if (seam > this.context!.currentTime + 0.01) this.following = this.speak(next, buffer, seam, 0, false);
+    } catch {
+      // It is tried again, with a message, when its turn comes.
+      this.unplayable = `${turn}:${next.id}`;
+    } finally {
+      this.preparing = false;
+    }
   }
 
   private finished() {
     if (this.state.repeat === "one") return this.start(this.state.index);
     const next = this.nextIndex();
-    if (next === null) this.set({ playing: false });
-    else this.start(next);
+    if (next !== null) return this.start(next);
+    this.halt();
+    this.position = 0;
+    this.set({ playing: false });
+    this.element.pause();
+  }
+
+  private pause() {
+    this.position = this.time;
+    this.halt();
+    this.set({ playing: false });
+    this.element.pause();
+    this.report();
   }
 
   toggle = () => {
     if (!this.current) return;
-    if (this.state.playing) {
-      this.set({ playing: false });
-      this.deck.pause();
-    } else if (this.loaded[this.active] !== this.current.id) {
-      this.start(this.state.index);
-    } else {
-      this.set({ playing: true, error: null });
-      this.resume();
-    }
+    if (this.state.playing) return this.pause();
+    this.set({ playing: true, error: null });
+    this.launch();
   };
 
   next = () => {
@@ -305,10 +436,38 @@ class Player {
   jump(index: number) { this.start(index); }
 
   seek(seconds: number) {
-    if (this.current) this.deck.currentTime = Math.max(0, Math.min(seconds, this.duration - 0.25));
+    if (!this.current) return;
+    const position = Math.max(0, Math.min(seconds, this.duration - 0.25));
+    const voice = this.voice;
+    this.position = position;
+    this.element.currentTime = position;
+    if (voice) {
+      this.halt();
+      this.voice = this.speak(voice.track, voice.buffer, this.context!.currentTime + 0.02, position, true);
+    }
+    this.report();
+  }
+
+  /** Let go of tracks that are about to be removed. */
+  forget(ids: number[]) {
+    const gone = new Set(ids), { queue, index } = this.state, current = this.current;
+    if (!queue.some((t) => gone.has(t.id))) return;
+    this.ordered = this.ordered.filter((t) => !gone.has(t.id));
+    const left = queue.filter((t) => !gone.has(t.id));
+    this.dropFollowing();
+    if (current && gone.has(current.id)) {
+      this.halt();
+      this.streaming = false;
+      this.position = 0;
+      this.set({ queue: left, index: left.length ? Math.min(queue.slice(0, index).filter((t) => !gone.has(t.id)).length, left.length - 1) : -1, playing: false });
+      this.element.pause();
+      this.element.removeAttribute("src");
+      this.element.load();
+    } else this.set({ queue: left, index: current ? left.indexOf(current) : -1 });
   }
 
   toggleShuffle = () => {
+    this.dropFollowing();
     const { queue, index, shuffle } = this.state;
     const current = this.current;
     if (!current) return this.set({ shuffle: !shuffle });
@@ -319,6 +478,7 @@ class Player {
   };
 
   cycleRepeat = () => {
+    this.dropFollowing();
     this.set({ repeat: ({ off: "all", all: "one", one: "off" } as const)[this.state.repeat] });
   };
 
@@ -337,6 +497,11 @@ class Player {
       for (let k = from; k < to && k < this.bins.length; k++) peak = Math.max(peak, this.bins[k]);
       out[i] = (peak / 255) ** 1.7;
     }
+  }
+
+  private report() {
+    if (!this.duration) return;
+    navigator.mediaSession?.setPositionState?.({ duration: this.duration, position: Math.min(this.time, this.duration) });
   }
 
   /** Media keys and the Windows volume overlay. */

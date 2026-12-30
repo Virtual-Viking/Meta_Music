@@ -92,6 +92,19 @@ def export(source: Path, meta: dict, settings: dict, cover: tuple[bytes, str] | 
     return target
 
 
+def settle_name(exported: Path, wanted: Path) -> Path:
+    """Use the plain name once the file that was holding it is gone."""
+    with _name_lock:
+        if exported == wanted or wanted.exists():
+            return exported
+        try:
+            wanted.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(exported, wanted)
+        except OSError:
+            return exported
+    return wanted
+
+
 def remove_export(exported: Path, source: Path, root: Path) -> None:
     """Undo an export, refusing if that would delete the only copy."""
     if not source.is_file():

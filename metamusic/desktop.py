@@ -25,6 +25,10 @@ YOUTUBE = "https://music.youtube.com/"
 SIGN_IN = ("https://accounts.google.com/ServiceLogin?service=youtube"
            "&continue=https%3A%2F%2Fmusic.youtube.com%2F")
 DWMWA_DARK_MODE, DWMWA_CAPTION_COLOUR = 20, 35
+CAPTIONS = {  # title bar colours that continue the top edge of each theme
+    "cover": 0x14161B, "black": 0x050506, "graphite": 0x1B1C1F, "silver": 0x3A3C41,
+    "blue": 0x0C1626, "brown": 0x1C130E, "white": 0xE6E8EE,
+}
 
 
 RUN_KEY, RUN_NAME = r"Software\Microsoft\Windows\CurrentVersion\Run", "MetaMusic"
@@ -79,7 +83,7 @@ class Shell:
         # Gives the app its own taskbar button and icon.
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         self._window = webview.create_window(
-            "Meta Music", url, width=1320, height=860, min_size=(900, 620),
+            "Meta Music", url, width=1320, height=860, min_size=(420, 560),
             background_color="#14161B", hidden=hidden)
         self._window.events.closing += self._on_closing
         self._window.events.before_show += lambda: self._style_title_bar(self._window)
@@ -102,11 +106,18 @@ class Shell:
 
     def _style_title_bar(self, window: webview.Window) -> None:
         try:
-            for attribute, value in ((DWMWA_DARK_MODE, 1), (DWMWA_CAPTION_COLOUR, 0x1B1614)):
+            theme = self._db.settings()["theme"]
+            colour = CAPTIONS.get(theme, CAPTIONS["cover"])
+            # Windows wants the colour as blue, green, red.
+            colour = (colour & 0xFF) << 16 | colour & 0xFF00 | colour >> 16
+            for attribute, value in ((DWMWA_DARK_MODE, theme != "white"), (DWMWA_CAPTION_COLOUR, colour)):
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(
                     window.native.Handle.ToInt32(), attribute, ctypes.byref(ctypes.c_int(value)), 4)
         except Exception:
             log.exception("Could not style the title bar")
+
+    def set_theme(self, _theme: str) -> None:
+        self._style_title_bar(self._window)
 
     def _on_closing(self) -> bool:
         # Cancelling the close while Windows shuts down would block the shutdown.

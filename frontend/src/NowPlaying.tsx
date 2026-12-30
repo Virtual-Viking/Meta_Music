@@ -4,6 +4,8 @@ import { EqualiserPanel } from "./EqualiserPanel";
 import { LyricsPanel } from "./LyricsPanel";
 import { player, usePlayer } from "./player";
 import { Turntable } from "./Turntable";
+import { useLook } from "./theme";
+import { VinylPanel } from "./VinylPanel";
 import { Cover, IconButton, Quality, Seek, Volume, accent } from "./ui";
 
 export function Controls({ large = false }: { large?: boolean }) {
@@ -24,10 +26,11 @@ export function Controls({ large = false }: { large?: boolean }) {
 
 export function PlayerBar({ onOpen }: { onOpen: () => void }) {
   const { queue, index, volume, error } = usePlayer();
+  const { theme } = useLook();
   const track = queue[index];
   if (!track) return null;
   return (
-    <div className="player-bar glass" style={{ "--accent": accent(track.colour) } as React.CSSProperties}>
+    <div className="player-bar glass" style={{ "--accent": theme === "cover" ? accent(track.colour) : undefined } as React.CSSProperties}>
       <button className="bar-track" onClick={onOpen} aria-label={`Open player: ${track.title} by ${track.artist}`}>
         <Cover key={track.id} track={track} size={96} />
         <span className="song-name">
@@ -46,7 +49,8 @@ export function PlayerBar({ onOpen }: { onOpen: () => void }) {
 
 export function NowPlaying({ desktop, onClose }: { desktop: boolean; onClose: () => void }) {
   const { queue, index, playing, volume, error, outputRate } = usePlayer();
-  const [tab, setTab] = useState<"equaliser" | "lyrics" | "queue">("equaliser");
+  const { theme } = useLook();
+  const [tab, setTab] = useState<"equaliser" | "lyrics" | "queue" | "vinyl">("equaliser");
   const [full, setFull] = useState(false);
   const fullRef = useRef(false);
   const root = useRef<HTMLDivElement>(null);
@@ -79,14 +83,14 @@ export function NowPlaying({ desktop, onClose }: { desktop: boolean; onClose: ()
   if (!track) return null;
   return (
     <div className="now-playing" ref={root} tabIndex={-1} role="dialog" aria-label="Player"
-      style={{ "--accent": accent(track.colour) } as React.CSSProperties}>
+      style={{ "--accent": theme === "cover" ? accent(track.colour) : undefined } as React.CSSProperties}>
       <div className="now-top">
         <IconButton icon="down" label="Close player" onClick={onClose} />
         <span className="muted">{track.album ?? "Single"}</span>
         <IconButton icon="expand" label={full ? "Leave full screen" : "Full screen"} on={full} onClick={toggleFull} />
       </div>
       <div className="now-body">
-        <Turntable track={track} playing={playing} accent={accent(track.colour)} />
+        <Turntable track={track} playing={playing} />
         <div className="now-side">
           <div>
             <h1>{track.title}</h1>
@@ -104,8 +108,9 @@ export function NowPlaying({ desktop, onClose }: { desktop: boolean; onClose: ()
               <button aria-pressed={tab === "equaliser"} onClick={() => setTab("equaliser")}>Equaliser</button>
               <button aria-pressed={tab === "lyrics"} onClick={() => setTab("lyrics")}>Lyrics</button>
               <button aria-pressed={tab === "queue"} onClick={() => setTab("queue")}>Up next</button>
+              <button aria-pressed={tab === "vinyl"} onClick={() => setTab("vinyl")}>Vinyl</button>
             </div>
-            {tab === "equaliser" ? <EqualiserPanel /> : tab === "lyrics" ? <LyricsPanel track={track} /> : (
+            {tab === "equaliser" ? <EqualiserPanel /> : tab === "lyrics" ? <LyricsPanel track={track} /> : tab === "vinyl" ? <VinylPanel track={track} /> : (
               <ol className="queue">
                 {queue.slice(index + 1, index + 51).map((t, i) => (
                   <li key={`${t.id}-${i}`}>

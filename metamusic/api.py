@@ -19,6 +19,7 @@ from .checkup import Checkup
 from .collection import Collection
 from .db import DEFAULT_SETTINGS, Database, data_dir
 from .library import Library
+from .remove import remove_job, remove_tracks
 from .lyrics import Lyrics
 from .share import Share
 from .worker import Worker
@@ -48,6 +49,9 @@ class SettingsUpdate(BaseModel):
     scan_interval: int | None = Field(None, ge=3, le=3600)
     volume: float | None = Field(None, ge=0, le=1)
     equaliser: Equaliser | None = None
+    theme: Literal["cover", "black", "graphite", "silver", "blue", "brown", "white"] | None = None
+    vinyl: str | None = Field(None, max_length=40, pattern=r"^[a-z-]+$")
+    large_artwork: bool | None = None
 
 
 class Approval(BaseModel):
@@ -65,6 +69,10 @@ class PastedSignIn(BaseModel):
 
 class Mark(BaseModel):
     mark: Literal["offline", "missing"] | None
+
+
+class Tracks(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=1000)
 
 
 class Hide(BaseModel):
@@ -169,7 +177,7 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
 
     @app.get("/api/jobs")
     def jobs(status: str | None = None, limit: int = 100, offset: int = 0):
-        where, args = "", []
+        where, args = "WHERE status != 'removed'", []
         if status:
             states = status.split(",")
             where = f"WHERE status IN ({', '.join('?' for _ in states)})"
@@ -200,11 +208,19 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
     @app.post("/api/jobs/{job_id}/retry")
     def retry(job_id: int):
         get_job(job_id)
-        if not db.transition(job_id, ("review", "failed", "ignored"), status="waiting",
+        if not db.transition(job_id, ("review", "failed", "ignored", "removed"), status="waiting",
                              error=None, attempts=0, next_try=0):
             raise HTTPException(409, "This file is being processed or is already finished")
         worker.wake()
         return get_job(job_id)
+
+    @app.post("/api/jobs/{job_id}/remove")
+    def remove(job_id: int):
+        try:
+            remove_job(db, library, get_job(job_id))
+        except exporter.ExportError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
 
     @app.post("/api/jobs/{job_id}/search")
     def search(job_id: int, body: ManualSearch):
@@ -275,7 +291,9 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
             if unknown:
                 raise HTTPException(422, f"Unknown tag field: {sorted(unknown)[0]}")
         db.save_settings(values)
-        if values.keys() - {"volume", "equaliser"}:
+        if "theme" in values and shell is not None:
+            shell.set_theme(values["theme"])
+        if values.keys() - {"volume", "equaliser", "theme", "vinyl"}:
             worker.notice = None
             worker.scan_soon()
             library.refresh_soon()
@@ -298,6 +316,10 @@ def create_app(db: Database, catalog: Catalog, shell=None, run_worker: bool = Tr
     @app.get("/api/library")
     def library_tracks():
         return library.tracks()
+
+    @app.post("/api/library/remove")
+    def remove_from_library(body: Tracks):
+        return remove_tracks(db, library, body.ids)
 
     @app.get("/api/library/{track_id}/cover")
     def cover(track_id: int, size: int = 600):

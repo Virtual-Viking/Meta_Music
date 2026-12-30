@@ -1,9 +1,10 @@
 import { useState } from "react";
+import { ConfirmButton } from "./ui";
 import { fileName, percent, request, usePoll, type Job, type Status } from "./api";
 
 const LABELS: Record<string, string> = {
   waiting: "Waiting", identifying: "Identifying", approved: "Approved", exporting: "Exporting",
-  done: "Done", review: "Needs review", failed: "Failed", ignored: "Ignored",
+  removed: "Removed", done: "Done", review: "Needs review", failed: "Failed", ignored: "Ignored",
 };
 const FILTERS = [
   ["", "All"],
@@ -11,6 +12,7 @@ const FILTERS = [
   ["done", "Done"],
   ["failed", "Failed"],
   ["ignored", "Ignored"],
+  ["removed", "Removed"],
 ];
 
 export function Overview({ status, onScan }: { status: Status | null; onScan: () => void }) {
@@ -30,7 +32,7 @@ export function Overview({ status, onScan }: { status: Status | null; onScan: ()
 
   const c = status?.counts ?? {};
   const active = (c.identifying ?? 0) + (c.approved ?? 0) + (c.exporting ?? 0);
-  const total = Object.values(c).reduce((a, b) => a + b, 0) - (c.ignored ?? 0);
+  const total = Object.values(c).reduce((a, b) => a + b, 0) - (c.ignored ?? 0) - (c.removed ?? 0);
   const finished = total - (c.waiting ?? 0) - active;
 
   const act = async (job: Job, action: string) => {
@@ -87,6 +89,11 @@ export function Overview({ status, onScan }: { status: Status | null; onScan: ()
                 {job.status === "review" && <a className="button" href="#review">Review</a>}
                 {(job.status === "failed" || job.status === "ignored") && (
                   <button onClick={() => act(job, "retry")}>Try again</button>
+                )}
+                {job.status === "removed" && <button onClick={() => act(job, "retry")}>Bring back</button>}
+                {["done", "failed", "ignored"].includes(job.status) && (
+                  <ConfirmButton className="quiet" confirm={job.status === "done" ? "Also deletes the exported copy." : "Take it off this list?"}
+                    onConfirm={() => act(job, "remove")}>Remove</ConfirmButton>
                 )}
               </span>
             </li>

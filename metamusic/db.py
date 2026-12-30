@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS lyrics (
     instrumental INTEGER NOT NULL,
     fetched REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS large_art (id TEXT PRIMARY KEY, saved INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS buy_hidden (key TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS releases (
     id TEXT PRIMARY KEY,
@@ -132,6 +133,9 @@ DEFAULT_SETTINGS = {
     "scan_interval": 10,
     "paused": False,
     "playlist_files": False,
+    "theme": "cover",
+    "vinyl": "black",
+    "large_artwork": True,
     "share_enabled": False,
     "share_code": "",
     "volume": 0.8,

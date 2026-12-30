@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { request, type Settings } from "./api";
+import { THEMES, setLook, useLook, type Theme } from "./theme";
 import { ConfirmButton } from "./ui";
 
 const FIELDS: [string, string][] = [
@@ -12,6 +13,7 @@ export function SettingsPage({ desktop, onSaved }: { desktop: boolean; onSaved: 
   const [form, setForm] = useState<Settings | null>(null);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  const look = useLook();
   const [autostart, setAutostart] = useState({ available: false, enabled: false });
 
   useEffect(() => {
@@ -28,10 +30,10 @@ export function SettingsPage({ desktop, onSaved }: { desktop: boolean; onSaved: 
   const save = async (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
-    const { inbox, export: exportTo, acoustid_key, auto_threshold, naming, fields, cover_art, scan_interval } = form;
+    const { inbox, export: exportTo, acoustid_key, auto_threshold, naming, fields, cover_art, scan_interval, large_artwork } = form;
     try {
       setForm(await request<Settings>("PUT", "/settings", {
-        inbox, export: exportTo, acoustid_key, auto_threshold, naming, fields, cover_art, scan_interval,
+        inbox, export: exportTo, acoustid_key, auto_threshold, naming, fields, cover_art, scan_interval, large_artwork,
       }));
       setMessage({ ok: true, text: "Settings saved" });
       onSaved();
@@ -57,6 +59,16 @@ export function SettingsPage({ desktop, onSaved }: { desktop: boolean; onSaved: 
   return (
     <form className="settings" onSubmit={save}>
       <header><h1>Settings</h1></header>
+      <section>
+        <h2>Theme</h2>
+        <div className="themes" role="group" aria-label="Theme">
+          {(Object.keys(THEMES) as Theme[]).map((key) => (
+            <button type="button" key={key} aria-pressed={look.theme === key} onClick={() => setLook({ theme: key })}>
+              <i style={{ background: THEMES[key].swatch }} />{THEMES[key].name}
+            </button>
+          ))}
+        </div>
+      </section>
       <section>
         <h2>Folders</h2>
         <label>Inbox folder
@@ -112,6 +124,10 @@ export function SettingsPage({ desktop, onSaved }: { desktop: boolean; onSaved: 
             Cover art
           </label>
         </fieldset>
+        <label className="switch">
+          <input type="checkbox" checked={form.large_artwork} onChange={(e) => set("large_artwork", e.target.checked)} />
+          Download high-resolution artwork for large screens
+        </label>
       </section>
       {autostart.available && (
         <section>

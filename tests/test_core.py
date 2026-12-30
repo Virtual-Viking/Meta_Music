@@ -143,6 +143,7 @@ def env(tmp_path):
         response = client.put("/api/settings", json={
             "inbox": str(inbox), "export": str(export), "acoustid_key": "k"})
         assert response.status_code == 200, response.text
+        app.state.worker.settle = 0
         yield type("Env", (), dict(
             services=services, db=db, inbox=inbox, export=export, client=client,
             worker=app.state.worker, library=app.state.library,
@@ -739,3 +740,111 @@ def test_checkup_and_artwork(env, monkeypatch):
     env.library.scan()
     assert env.checkup.report()["small_art"] == [] and env.checkup.result == "Improved 2 of 2."
     assert tags.read(first)["tags"] == before and not list(first.parent.glob(".metamusic-*"))
+
+
+def _exported(env, *names):
+    for name in names:
+        make_audio(env.inbox / name)
+    scan(env)
+    while env.worker.step():
+        pass
+    env.library.scan()
+    return env.library.tracks()
+
+
+def test_removed_tracks_stay_gone_and_originals_stay(env):
+    first, second = _exported(env, "x.mp3", "y.mp3")
+    kept, gone = env.library.path(second["id"]), env.library.path(first["id"])
+    job = env.db.query("SELECT * FROM jobs WHERE export_path = ?", (str(gone),))[0]
+    answer = env.client.post("/api/library/remove", json={"ids": [first["id"]]}).json()
+    assert answer == {"removed": 1, "recycled": 0, "failed": []}
+    assert not gone.exists() and kept.exists() and Path(job["path"]).is_file()
+    scan(env)
+    assert not env.worker.step() and [t["id"] for t in env.library.tracks()] == [second["id"]]
+    assert job["id"] not in [j["id"] for j in env.client.get("/api/jobs").json()]
+    assert [j["id"] for j in env.client.get("/api/jobs?status=removed").json()] == [job["id"]]
+    env.client.post(f"/api/jobs/{job['id']}/retry")
+    assert env.worker.step()
+    env.library.scan()
+    assert len(env.library.tracks()) == 2
+
+
+def test_only_copy_goes_to_the_recycle_bin(env, monkeypatch):
+    from metamusic import remove
+    (track,) = _exported(env, "x.mp3")
+    path, moved = env.library.path(track["id"]), []
+    (env.inbox / "x.mp3").unlink()
+
+    def bin_(p):
+        moved.append(p)
+        p.unlink()
+    monkeypatch.setattr(remove, "recycle", bin_)
+    assert env.client.post("/api/library/remove", json={"ids": [track["id"]]}).json()["recycled"] == 1
+    assert moved == [path] and not path.parent.exists()
+
+
+def test_remove_from_inbox_list(env):
+    (track,) = _exported(env, "x.mp3")
+    path = env.library.path(track["id"])
+    job = env.client.get("/api/jobs").json()[0]
+    assert env.client.post(f"/api/jobs/{job['id']}/remove").status_code == 200
+    assert not path.exists() and (env.inbox / "x.mp3").is_file() and env.client.get("/api/jobs").json() == []
+
+
+def test_large_artwork(env, monkeypatch):
+    import io
+    from PIL import Image
+    (track,) = _exported(env, "x.mp3")
+    out = io.BytesIO()
+    Image.new("RGB", (3600, 3600), "#336699").save(out, "PNG")
+    calls = []
+    monkeypatch.setattr(env.collection.catalog, "original_cover", lambda id_: calls.append(id_) or out.getvalue())
+    before = env.library.path(track["id"]).read_bytes()
+    env.collection.fetch_artwork()
+    env.collection.fetch_artwork()
+    assert len(calls) == 1 and env.library.path(track["id"]).read_bytes() == before
+    assert Image.open(env.library.cover(track["id"], 2400)).size == (2400, 2400)
+    assert env.library.tracks()[0]["art_stamp"].endswith("L")
+
+
+def test_appearance_settings(env):
+    assert env.client.put("/api/settings", json={"theme": "blue", "vinyl": "liquid-cover"}).status_code == 200
+    saved = env.client.get("/api/settings").json()
+    assert (saved["theme"], saved["vinyl"]) == ("blue", "liquid-cover")
+    assert env.client.put("/api/settings", json={"theme": "pink"}).status_code == 422
+
+
+def test_slow_downloads_are_left_to_finish(env):
+    make_audio(env.inbox / "x.mp3")
+    env.worker.settle = 60
+    assert scan(env) == 0 and scan(env) == 0  # unchanged, but only for a moment
+    env.worker.settle = 0
+    assert env.worker.scan(env.db.settings()) == 1
+
+
+def test_a_finished_download_replaces_its_early_export(env):
+    (track,) = _exported(env, "x.mp3")
+    early = env.library.path(track["id"])
+    source = env.inbox / "x.mp3"
+    source.write_bytes(source.read_bytes() + b"\0" * 64)
+    assert scan(env) == 1 and env.worker.step()
+    env.library.scan()
+    (now,) = env.library.tracks()
+    assert env.library.path(now["id"]) == early  # one file, under the plain name
+    entries = env.db.query("SELECT export_path, undone FROM history ORDER BY id")
+    assert entries[0]["undone"] and not entries[1]["undone"] and entries[1]["export_path"] == str(early)
+
+
+def test_removing_one_of_two_exports_keeps_the_other(env):
+    (track,) = _exported(env, "x.mp3")
+    good = env.library.path(track["id"])
+    old = good.with_name("old.mp3")
+    old.write_bytes(good.read_bytes())
+    job = env.db.query("SELECT * FROM jobs")[0]
+    env.db.add_history(job_id=job["id"], source=job["path"], export_path=str(old), before={}, after={},
+                       confidence=1.0, approved_by="auto")
+    env.library.scan()
+    id_ = next(t["id"] for t in env.library.tracks() if env.library.path(t["id"]) == old)
+    assert env.client.post("/api/library/remove", json={"ids": [id_]}).json()["recycled"] == 0
+    assert good.exists() and not old.exists()
+    assert env.db.query("SELECT status FROM jobs")[0]["status"] == "done"

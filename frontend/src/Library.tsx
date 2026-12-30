@@ -1,8 +1,8 @@
 import { useMemo, useState } from "react";
-import { clock, type Status } from "./api";
+import { clock, request, type Status } from "./api";
 import { Carousel } from "./Carousel";
 import { player, usePlayer, type Track } from "./player";
-import { Cover, Icon, IconButton, Quality } from "./ui";
+import { ConfirmButton, Cover, Icon, IconButton, Quality } from "./ui";
 
 export interface Album { key: string; title: string; artist: string; year: string; tracks: Track[] }
 
@@ -83,13 +83,35 @@ export function Library({ tracks, status, onCentre }: {
   );
 }
 
+interface Removal { removed: number; recycled: number; failed: string[] }
+
+/** Delete library files. Returns a message when something needs saying. */
+async function removeTracks(tracks: Track[]): Promise<string | null> {
+  const ids = tracks.map((t) => t.id);
+  player.forget(ids);
+  try {
+    const { recycled, failed } = await request<Removal>("POST", "/library/remove", { ids });
+    if (failed.length) return `Could not remove ${failed.join(", ")}. Another program may be using it.`;
+    return recycled ? `${recycled} had no original in the inbox, so it went to the Recycle Bin.` : null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
 function Songs({ tracks, showAlbum = false }: { tracks: Track[]; showAlbum?: boolean }) {
   const { playing, queue, index } = usePlayer();
   const current = queue[index]?.id;
+  const [asking, setAsking] = useState<number | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const remove = async (track: Track) => {
+    setAsking(null);
+    setNote(await removeTracks([track]));
+  };
   return (
     <ol className="songs">
+      {note && <li className="banner" role="status">{note}</li>}
       {tracks.map((track, i) => (
-        <li key={track.id}>
+        <li key={track.id} className="song-row">
           <button className="song" aria-current={track.id === current || undefined}
             onClick={() => (track.id === current ? player.toggle() : player.play(tracks, i))}>
             <span className="song-lead">
@@ -101,6 +123,14 @@ function Songs({ tracks, showAlbum = false }: { tracks: Track[]; showAlbum?: boo
             <Quality track={track} />
             <span className="num">{clock(track.duration)}</span>
           </button>
+          <IconButton icon="remove" className="row-action" label={`Remove ${track.title}`} onClick={() => setAsking(asking === track.id ? null : track.id)} />
+          {asking === track.id && (
+            <div className="ask" role="alert">
+              <span className="grow">Remove this from your library? Your inbox isn’t touched. If this is the only copy, it goes to the Recycle Bin.</span>
+              <button className="danger" autoFocus onClick={() => remove(track)}>Remove</button>
+              <button onClick={() => setAsking(null)}>Cancel</button>
+            </div>
+          )}
         </li>
       ))}
     </ol>
@@ -109,6 +139,7 @@ function Songs({ tracks, showAlbum = false }: { tracks: Track[]; showAlbum?: boo
 
 function AlbumPage({ album, onBack }: { album: Album; onBack: () => void }) {
   const first = album.tracks[0];
+  const [note, setNote] = useState<string | null>(null);
   const minutes = Math.round(album.tracks.reduce((sum, t) => sum + t.duration, 0) / 60);
   return (
     <div className="album">
@@ -123,6 +154,9 @@ function AlbumPage({ album, onBack }: { album: Album; onBack: () => void }) {
           <button className="primary" onClick={() => player.play(album.tracks, 0, false)}><Icon name="play" />Play</button>
           <button onClick={() => player.play(album.tracks, -1, true)}><Icon name="shuffle" />Shuffle</button>
         </div>
+        <ConfirmButton className="quiet" confirm="Your inbox isn’t touched. Songs with no other copy go to the Recycle Bin."
+          onConfirm={async () => setNote(await removeTracks(album.tracks))}>Remove album</ConfirmButton>
+        {note && <p className="muted" role="status">{note}</p>}
       </div>
       <Songs tracks={album.tracks} />
     </div>

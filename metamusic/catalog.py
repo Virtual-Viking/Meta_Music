@@ -10,6 +10,7 @@ import httpx
 
 from . import USER_AGENT
 
+MAX_ORIGINAL = 40 * 1024 * 1024
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -161,6 +162,23 @@ class Catalog:
         # Popular songs have dozens of recordings, so take the largest page allowed.
         data = self._mb("recording", query=query, limit=100)
         return (data or {}).get("recordings", [])
+
+    def original_cover(self, release_id: str) -> bytes | None:
+        """The artwork exactly as uploaded, often 3000 pixels wide. Kept to a sensible download."""
+        try:
+            with self._http.stream("GET", f"https://coverartarchive.org/release/{release_id}/front") as response:
+                if response.status_code == 404:
+                    return None
+                if response.status_code != 200:
+                    raise TemporaryError(f"The artwork service returned HTTP {response.status_code}")
+                data = bytearray()
+                for chunk in response.iter_bytes():
+                    data += chunk
+                    if len(data) > MAX_ORIGINAL:
+                        return None
+                return bytes(data)
+        except httpx.HTTPError as exc:
+            raise TemporaryError("Could not reach the artwork service") from exc
 
     def cover(self, release_id: str | None, group_id: str | None) -> tuple[bytes, str] | None:
         for kind, id_ in (("release", release_id), ("release-group", group_id)):

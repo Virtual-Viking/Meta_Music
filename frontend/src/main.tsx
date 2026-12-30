@@ -8,12 +8,22 @@ import { NowPlaying, PlayerBar } from "./NowPlaying";
 import { Overview } from "./Overview";
 import { coverUrl, player, usePlayer, type Equaliser, type Track } from "./player";
 import { Review } from "./Review";
+import { restoreLook } from "./theme";
+import { Icon } from "./ui";
 import { SettingsPage } from "./SettingsPage";
 import { SharePage } from "./SharePage";
 import { YouTube } from "./YouTube";
 import "./styles.css";
 
-const PAGES = { library: "Library", youtube: "YouTube Music", collection: "Collection", inbox: "Inbox", review: "Review", history: "History", share: "Share", settings: "Settings" };
+const PAGES = {
+  library: "Library", youtube: "YouTube Music", collection: "Collection",
+  inbox: "Inbox", review: "Review", history: "History", share: "Share", settings: "Settings",
+};
+const GROUPS: [string, (keyof typeof PAGES)[]][] = [
+  ["Listen", ["library", "youtube", "collection"]],
+  ["Add music", ["inbox", "review", "history"]],
+  ["App", ["share", "settings"]],
+];
 type Page = keyof typeof PAGES;
 
 const currentPage = (): Page => {
@@ -56,8 +66,8 @@ function App() {
   useEffect(() => {
     const onHash = () => setPage(currentPage());
     addEventListener("hashchange", onHash);
-    request<Settings & { volume: number; equaliser: Equaliser }>("GET", "/settings")
-      .then((s) => player.restore(s.volume, s.equaliser), () => undefined);
+    request<Settings & { volume: number; equaliser: Equaliser; theme: string; vinyl: string }>("GET", "/settings")
+      .then((s) => { player.restore(s.volume, s.equaliser); restoreLook(s); }, () => undefined);
     const key = (event: KeyboardEvent) => {
       const busy = (event.target as HTMLElement).closest?.("input, select, textarea, button, a, summary");
       if (event.code === "Space" && !busy && player.current) {
@@ -99,22 +109,31 @@ function App() {
     <>
       <Backdrop track={(page === "library" && !open ? shelf : null) ?? current ?? shelf} />
       <div className={`shell ${current ? "has-player" : ""}`} inert={open}>
-        <div className="top">
-          <nav className="glass">
-            {Object.entries(PAGES).map(([key, name]) => (
-              <a key={key} href={`#${key}`} aria-current={page === key ? "page" : undefined}>
-                {name}
-                {key === "review" && review > 0 && <span className="badge">{review}</span>}
-              </a>
+        <aside className="side glass">
+          <a className="brand" href="#library" aria-label="Meta Music, library">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 13v6M14 8v16M19 11v10M24 14v4" /></svg><span>Meta Music</span>
+          </a>
+          <nav>
+            {GROUPS.map(([group, keys]) => (
+              <div key={group} role="group" aria-label={group}>
+                <h2>{group}</h2>
+                {keys.map((key) => (
+                  <a key={key} href={`#${key}`} title={PAGES[key]} aria-current={page === key ? "page" : undefined}>
+                    <Icon name={key} /><span>{key === "youtube" ? <>YouTube<i> Music</i></> : PAGES[key]}</span>
+                    {key === "review" && review > 0 && <b className="badge">{review}</b>}
+                  </a>
+                ))}
+              </div>
             ))}
           </nav>
           <div className="worker">
-            <div className={`state ${state}`} role="status">{label}</div>
+            <div className={`state ${state}`} role="status" title={label}><span>{label}</span></div>
             {status?.configured && !error && (
-              <button onClick={() => control(status.paused ? "resume" : "pause")}>{status.paused ? "Resume" : "Pause"}</button>
+              <button onClick={() => control(status.paused ? "resume" : "pause")} aria-label={status.paused ? "Resume watching the inbox" : "Pause watching the inbox"}>
+                {status.paused ? "Resume" : "Pause"}</button>
             )}
           </div>
-        </div>
+        </aside>
         <main className={`glass page-${page}`}>
           {error && <p className="banner bad" role="alert">{error}</p>}
           {actionError && <p className="banner bad" role="alert">{actionError}</p>}

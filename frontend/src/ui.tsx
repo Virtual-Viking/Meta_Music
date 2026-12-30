@@ -14,10 +14,20 @@ const PATHS = {
   back: <path d="m14.500 6-6 6 6 6" />,
   expand: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
   sliders: <path d="M6 4v7M6 15v5M12 4v3M12 11v9M18 4v9M18 17v3M3.500 13h5M9.500 9h5M15.500 15h5" />,
+  library: <path d="M4 5v14M8 5v14M12 5.500l4.500-1 3.500 14-4.500 1.100z" />,
+  youtube: <><circle cx="12" cy="12" r="9" /><path d="M10 8.500v7l5.500-3.500z" fill="currentColor" /></>,
+  collection: <><path d="M4 8h16l-1.200 11.500H5.200zM8.500 8V7a3.500 3.500 0 0 1 7 0v1" /></>,
+  inbox: <path d="M4 13.500 6.500 5h11l2.500 8.500V19H4zM4 13.500h4.500l1.200 2.500h4.600l1.200-2.500H20" />,
+  review: <><circle cx="12" cy="12" r="9" /><path d="m8 12.300 2.800 2.700L16 9.500" /></>,
+  history: <><path d="M4 12a8 8 0 1 0 2.600-5.900M4 4.500V8.500h4M12 7.500V12l3 2" /></>,
+  share: <><circle cx="6.500" cy="12" r="2.500" /><circle cx="17" cy="6" r="2.500" /><circle cx="17" cy="18" r="2.500" /><path d="m8.700 10.800 6.100-3.500M8.700 13.200l6.100 3.500" /></>,
+  settings: <><circle cx="12" cy="12" r="3" /><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M18.400 5.600l-2.100 2.100M7.700 16.300l-2.100 2.100" /></>,
+  remove: <path d="M5 7h14M9.500 7V4.500h5V7M7 7l.8 12.500h8.400L17 7M10.300 10.500v5.500M13.700 10.500v5.500" />,
   search: <><circle cx="11" cy="11" r="6.500" /><path d="m16 16 4.500 4.500" /></>,
 };
 
-export const Icon = ({ name }: { name: keyof typeof PATHS }) => (
+export type IconName = keyof typeof PATHS;
+export const Icon = ({ name }: { name: IconName }) => (
   <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{PATHS[name]}</svg>
 );
@@ -51,15 +61,15 @@ export const tint = (text: string) => {
   return `linear-gradient(145deg, hsl(${hash} 32% 42%), hsl(${(hash + 40) % 360} 38% 22%))`;
 };
 
-/** A readable accent based on the artwork, bright enough for dark backgrounds. */
-export function accent(colour: string | null | undefined): string {
-  if (!colour) return "#f2b84b";
+/** A readable accent based on the artwork. */
+export function accent(colour: string | null | undefined): string | undefined {
+  if (!colour) return undefined;
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(colour.slice(i, i + 2), 16) / 255);
   const max = Math.max(r, g, b), min = Math.min(r, g, b), delta = max - min;
-  const light = (max + min) / 2;
-  const saturation = delta ? delta / (1 - Math.abs(2 * light - 1)) : 0;
+  const tone = (max + min) / 2;
+  const saturation = delta ? delta / (1 - Math.abs(2 * tone - 1)) : 0;
   const hue = !delta ? 0 : max === r ? ((g - b) / delta + 6) % 6 : max === g ? (b - r) / delta + 2 : (r - g) / delta + 4;
-  return `hsl(${Math.round(hue * 60)} ${Math.round(Math.min(saturation, 0.85) * 100)}% ${Math.round(Math.max(0.68, Math.min(light, 0.82)) * 100)}%)`;
+  return `hsl(${Math.round(hue * 60)} ${Math.round(Math.min(saturation, 0.85) * 100)}% ${Math.round(Math.max(0.68, Math.min(tone, 0.82)) * 100)}%)`;
 }
 
 /** Whether dark text reads better than white on this colour. */

@@ -4,6 +4,7 @@ import base64
 import io
 import logging
 import os
+import re
 import subprocess
 import shutil
 import threading
@@ -27,7 +28,8 @@ MEDIA_TYPES = {
     ".mp3": "audio/mpeg", ".flac": "audio/flac", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
     ".opus": "audio/ogg", ".wav": "audio/wav",
 }
-COVER_SIZES = (96, 600, 1200)
+COVER_SIZES = (96, 600, 1200, 2400)
+LARGEST = 3000
 MAX_CONVERTED = 20
 
 
@@ -188,6 +190,10 @@ class Library:
             row["lossless"] = row["codec"] in LOSSLESS
             row["has_art"] = bool(row["has_art"])
             row["stamp"] = int(row.pop("mtime"))
+            large = self.large_art(row["mb_album"])
+            if large:
+                # A new address, so that windows showing the small version load the large one.
+                row["has_art"], row["art_stamp"] = True, f"{row['stamp']}L"
             del row["path"], row["size"]
         return rows
 
@@ -199,15 +205,40 @@ class Library:
         track = self._track(track_id)
         return Path(track["path"]) if track else None
 
+    def large_art(self, album: str | None) -> Path | None:
+        """The separately downloaded high-resolution artwork, if there is any."""
+        if not album or not re.fullmatch(r"[\w-]{1,64}", album):
+            return None
+        path = self.cache / "artwork" / f"{album}.jpg"
+        return path if path.is_file() else None
+
+    def save_large_art(self, album: str, data: bytes) -> bool:
+        """Keep artwork for display only. Music files are not touched."""
+        try:
+            image = Image.open(io.BytesIO(data)).convert("RGB")
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return False
+        image.thumbnail((LARGEST, LARGEST), Image.Resampling.LANCZOS)
+        target = self.cache / "artwork" / f"{album}.jpg"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_suffix(".tmp")
+        image.save(temp, "JPEG", quality=92)
+        os.replace(temp, target)
+        self.version += 1
+        return True
+
     def cover(self, track_id: int, size: int) -> Path | None:
         """A resized JPEG of the embedded artwork, made once and kept."""
         track = self._track(track_id)
-        if not track or not track["has_art"]:
+        if not track:
+            return None
+        large = self.large_art(track["mb_album"])
+        if not track["has_art"] and not large:
             return None
         size = next((s for s in COVER_SIZES if s >= size), COVER_SIZES[-1])
-        target = self.cache / "covers" / f"{track_id}-{int(track['mtime'])}-{size}.jpg"
+        target = self.cache / "covers" / f"{track_id}-{int(track['mtime'])}-{size}{'L' if large else ''}.jpg"
         if not target.is_file():
-            art = embedded_art(Path(track["path"]))
+            art = large.read_bytes() if large else embedded_art(Path(track["path"]))
             if not art:
                 return None
             try:

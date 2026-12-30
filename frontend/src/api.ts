@@ -58,6 +58,7 @@ export interface Settings {
   naming: string;
   fields: string[];
   cover_art: boolean;
+  large_artwork: boolean;
   scan_interval: number;
 }
 

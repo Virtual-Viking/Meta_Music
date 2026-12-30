@@ -13,7 +13,7 @@ from .catalog import Catalog, TemporaryError
 from .compare import LocalIndex, song_key, same_song
 from .db import Database
 from .exporter import safe_name
-from .library import Library
+from .library import Library, art_size
 from .youtube import YouTubeMusic
 
 log = logging.getLogger("metamusic")
@@ -76,6 +76,7 @@ class Collection:
             try:
                 self.write_playlists()
                 self.fetch_albums()
+                self.fetch_artwork()
             except Exception:
                 log.exception("Collection step failed")
             self._wake.wait(RETRY)
@@ -144,6 +145,23 @@ class Collection:
             log.warning("Album check paused: %s", exc)
         finally:
             self.checking = False
+
+    def fetch_artwork(self) -> None:
+        """Download high-resolution artwork once per album, for large screens."""
+        if not self.db.settings()["large_artwork"]:
+            return
+        for row in self.db.query(
+                "SELECT mb_album AS id, MAX(COALESCE(art_size, 0)) AS size FROM tracks WHERE mb_album IS NOT NULL "
+                "AND mb_album NOT IN (SELECT id FROM large_art) GROUP BY mb_album"):
+            if self._stop.is_set():
+                return
+            try:
+                data = self.catalog.original_cover(row["id"])
+            except TemporaryError as exc:
+                log.warning("Artwork download paused: %s", exc)
+                return
+            saved = bool(data) and art_size(data) > row["size"] and self.library.save_large_art(row["id"], data)
+            self.db.execute("INSERT OR REPLACE INTO large_art VALUES (?, ?)", (row["id"], saved))
 
     def albums(self) -> dict:
         local = self.library.tracks()
